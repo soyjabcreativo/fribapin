@@ -1,0 +1,6 @@
+{
+  "name": "Fibrapin",
+  "description": "Sistema de gestión para empresa de internet por fibra óptica: control de clientes, conciliación de pagos Banco de Venezuela, panel de técnicos e ingresos y egresos con exportación PDF y Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

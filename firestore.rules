@@ -1,0 +1,491 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global hardened helper primitives
+    // ------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'jabcreativo@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isNonNegNum(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1000000000;
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints (called on both create and update)
+    // ------------------------------------------------------------------
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['email', 'grantedAt', 'grantedBy'])
+        && data.keys().hasOnly(['email', 'grantedAt', 'grantedBy'])
+        && isStr(data.email, 3, 160)
+        && data.grantedAt is timestamp
+        && isStr(data.grantedBy, 1, 128);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['displayName', 'email', 'role', 'zone', 'createdAt', 'updatedAt'])
+        && isStr(data.displayName, 1, 120)
+        && isStr(data.email, 3, 160)
+        && data.role in ['admin', 'tecnico']
+        && isOptStr(data, 'zone', 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['companyName', 'bcvRate', 'billingDayGrace', 'bdvDemoMode', 'updatedAt'])
+        && data.keys().hasOnly(['companyName', 'rif', 'bcvRate', 'billingDayGrace', 'bdvDemoMode', 'bdvMerchantCode', 'bdvPhone', 'bdvAccountMasked', 'updatedAt'])
+        && isStr(data.companyName, 1, 80)
+        && isOptStr(data, 'rif', 30)
+        && isNonNegNum(data.bcvRate) && data.bcvRate > 0
+        && isNonNegNum(data.billingDayGrace) && data.billingDayGrace <= 31
+        && data.bdvDemoMode is bool
+        && isOptStr(data, 'bdvMerchantCode', 40)
+        && isOptStr(data, 'bdvPhone', 24)
+        && isOptStr(data, 'bdvAccountMasked', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll(['name', 'speedMbps', 'monthlyFeeUsd', 'active', 'createdAt'])
+        && data.keys().hasOnly(['name', 'speedMbps', 'monthlyFeeUsd', 'description', 'active', 'createdAt'])
+        && isStr(data.name, 1, 80)
+        && isNonNegNum(data.speedMbps) && data.speedMbps > 0 && data.speedMbps <= 100000
+        && isNonNegNum(data.monthlyFeeUsd) && data.monthlyFeeUsd > 0
+        && isOptStr(data, 'description', 200)
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll([
+          'firstName', 'lastName', 'cedula', 'address', 'phone',
+          'planName', 'monthlyFeeUsd', 'installationDate', 'cutoffDate',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'firstName', 'lastName', 'cedula', 'address', 'zone', 'phone', 'email',
+          'planName', 'planSpeedMbps', 'monthlyFeeUsd', 'installationDate',
+          'cutoffDate', 'status', 'lastPaymentDate', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.firstName, 1, 80)
+        && isStr(data.lastName, 1, 80)
+        && isStr(data.cedula, 4, 24)
+        && isStr(data.address, 2, 240)
+        && isOptStr(data, 'zone', 100)
+        && isStr(data.phone, 5, 32)
+        && isOptStr(data, 'email', 140)
+        && isStr(data.planName, 1, 80)
+        && (!('planSpeedMbps' in data) || isNonNegNum(data.planSpeedMbps))
+        && isNonNegNum(data.monthlyFeeUsd)
+        && isValidDateStr(data.installationDate)
+        && isValidDateStr(data.cutoffDate)
+        && data.status in ['activo', 'por_vencer', 'suspendido']
+        && isOptStr(data, 'lastPaymentDate', 20)
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'clientId', 'clientName', 'cedula', 'reference',
+          'amountBs', 'amountUsd', 'bcvRate', 'paymentDate',
+          'monthCovered', 'method', 'status', 'bdvMode',
+          'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'clientId', 'clientName', 'cedula', 'reference', 'originBank',
+          'payerPhone', 'payerCedula', 'amountBs', 'amountUsd', 'bcvRate',
+          'paymentDate', 'monthCovered', 'method', 'status',
+          'bdvResponseCode', 'bdvConciliationId', 'bdvMode', 'notes',
+          'createdBy', 'createdAt'
+        ])
+        && isValidId(data.clientId)
+        && isStr(data.clientName, 1, 160)
+        && isStr(data.cedula, 4, 24)
+        && isStr(data.reference, 4, 40)
+        && isOptStr(data, 'originBank', 80)
+        && isOptStr(data, 'payerPhone', 32)
+        && isOptStr(data, 'payerCedula', 24)
+        && isNonNegNum(data.amountBs)
+        && isNonNegNum(data.amountUsd)
+        && isNonNegNum(data.bcvRate) && data.bcvRate > 0
+        && isValidDateStr(data.paymentDate)
+        && isStr(data.monthCovered, 1, 40)
+        && data.method in ['pago_movil_bdv', 'transferencia_bdv', 'efectivo_usd', 'zelle']
+        && data.status in ['confirmado', 'pendiente', 'rechazado']
+        && isOptStr(data, 'bdvResponseCode', 20)
+        && isOptStr(data, 'bdvConciliationId', 80)
+        && data.bdvMode in ['demo', 'produccion']
+        && isOptStr(data, 'notes', 240)
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInstallation(data) {
+      return data.keys().hasAll([
+          'clientName', 'cedula', 'phone', 'address', 'planName',
+          'scheduledDate', 'status', 'assignedTechId', 'assignedTechName',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientName', 'cedula', 'phone', 'address', 'zone', 'planName',
+          'planSpeedMbps', 'scheduledDate', 'status', 'assignedTechId',
+          'assignedTechName', 'notes', 'ontSerial', 'powerDbm',
+          'completionNotes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.clientName, 1, 160)
+        && isStr(data.cedula, 4, 24)
+        && isStr(data.phone, 5, 32)
+        && isStr(data.address, 2, 240)
+        && isOptStr(data, 'zone', 100)
+        && isStr(data.planName, 1, 80)
+        && (!('planSpeedMbps' in data) || isNonNegNum(data.planSpeedMbps))
+        && isValidDateStr(data.scheduledDate)
+        && data.status in ['disponible', 'en_progreso', 'completada', 'cancelada']
+        && (data.assignedTechId is string && data.assignedTechId.size() <= 128)
+        && (data.assignedTechName is string && data.assignedTechName.size() <= 120)
+        && isOptStr(data, 'notes', 300)
+        && isOptStr(data, 'ontSerial', 64)
+        && isOptStr(data, 'powerDbm', 24)
+        && isOptStr(data, 'completionNotes', 300)
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIncome(data) {
+      return data.keys().hasAll([
+          'description', 'category', 'amountUsd', 'amountBs',
+          'bcvRate', 'date', 'method', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'description', 'category', 'amountUsd', 'amountBs', 'bcvRate',
+          'date', 'paymentId', 'clientName', 'method', 'createdBy', 'createdAt'
+        ])
+        && isStr(data.description, 1, 200)
+        && data.category in ['mensualidad', 'instalacion', 'equipo_router', 'reconexion', 'otros']
+        && isNonNegNum(data.amountUsd)
+        && isNonNegNum(data.amountBs)
+        && isNonNegNum(data.bcvRate) && data.bcvRate > 0
+        && isValidDateStr(data.date)
+        && isOptStr(data, 'paymentId', 128)
+        && isOptStr(data, 'clientName', 160)
+        && isStr(data.method, 1, 40)
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'description', 'category', 'amountUsd', 'amountBs',
+          'bcvRate', 'date', 'paymentMethod', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'description', 'category', 'amountUsd', 'amountBs', 'bcvRate',
+          'date', 'paymentMethod', 'vendor', 'receiptRef', 'createdBy', 'createdAt'
+        ])
+        && isStr(data.description, 1, 200)
+        && data.category in ['nomina', 'enlace_troncal', 'equipos_ont', 'fibra_materiales', 'transporte', 'servicios', 'impuestos', 'otros']
+        && isNonNegNum(data.amountUsd)
+        && isNonNegNum(data.amountBs)
+        && isNonNegNum(data.bcvRate) && data.bcvRate > 0
+        && isValidDateStr(data.date)
+        && isStr(data.paymentMethod, 1, 40)
+        && isOptStr(data, 'vendor', 120)
+        && isOptStr(data, 'receiptRef', 60)
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMeta(data) {
+      return data.keys().hasAll(['seeded', 'seededAt', 'seededBy'])
+        && data.keys().hasOnly(['seeded', 'seededAt', 'seededBy'])
+        && data.seeded is bool
+        && data.seededAt is timestamp
+        && isStr(data.seededBy, 1, 128);
+    }
+
+    // ------------------------------------------------------------------
+    // /admins/{uid}
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isVerified() && request.auth.uid == uid));
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminMarker(incoming())
+        && incoming().grantedBy == request.auth.uid
+        && incoming().grantedAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminMarker(incoming())
+        && incoming().grantedAt == existing().grantedAt;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /users/{uid} (PII isolated to owner or admin; role self-assignment blocked)
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isVerified() && request.auth.uid == uid));
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isVerified() && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrapAdmin() && incoming().role == 'admin') ||
+          incoming().role == 'tecnico'
+        );
+      allow update: if isValidId(uid) && isValidUserProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().email == existing().email
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'zone', 'updatedAt'])) ||
+          (isVerified() && request.auth.uid == uid
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'zone', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /settings/{settingId}
+    // ------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'rif', 'bcvRate', 'billingDayGrace', 'bdvDemoMode',
+          'bdvMerchantCode', 'bdvPhone', 'bdvAccountMasked', 'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /plans/{planId}
+    // ------------------------------------------------------------------
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && isVerified();
+      allow list: if isVerified() && (isAdmin() || existing().active == true);
+      allow create: if isValidId(planId) && isAdmin() && isValidPlan(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(planId) && isAdmin() && isValidPlan(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'speedMbps', 'monthlyFeeUsd', 'description', 'active'
+        ]);
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /clients/{clientId} (Strictly Admin-only PII & billing records)
+    // ------------------------------------------------------------------
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(clientId) && isAdmin() && isValidClient(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(clientId) && isAdmin() && isValidClient(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'firstName', 'lastName', 'cedula', 'address', 'zone', 'phone', 'email',
+          'planName', 'planSpeedMbps', 'monthlyFeeUsd', 'installationDate',
+          'cutoffDate', 'status', 'lastPaymentDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(clientId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /payments/{paymentId} (Strictly Admin-only financial ledger)
+    // ------------------------------------------------------------------
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().clientId == existing().clientId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'bdvResponseCode', 'bdvConciliationId', 'notes', 'reference'
+        ]);
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /installations/{orderId} (Shared dispatch board: Admin + Technicians)
+    // ------------------------------------------------------------------
+    match /installations/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() || (
+          isVerified() && (
+            existing().status == 'disponible' ||
+            existing().assignedTechId == request.auth.uid
+          )
+        )
+      );
+      allow list: if isAdmin() || (
+        isVerified() && (
+          existing().status == 'disponible' ||
+          existing().assignedTechId == request.auth.uid
+        )
+      );
+      allow create: if isValidId(orderId) && isAdmin() && isValidInstallation(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId) && isValidInstallation(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin can edit any non-immutable field
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientName', 'cedula', 'phone', 'address', 'zone', 'planName',
+            'planSpeedMbps', 'scheduledDate', 'status', 'assignedTechId',
+            'assignedTechName', 'notes', 'ontSerial', 'powerDbm',
+            'completionNotes', 'updatedAt'
+          ])) ||
+          // Tier 2A: Technician claims an available order
+          (isVerified()
+            && existing().status == 'disponible'
+            && incoming().status == 'en_progreso'
+            && incoming().assignedTechId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedTechId', 'assignedTechName', 'updatedAt'
+            ])) ||
+          // Tier 2B: Assigned technician completes their in-progress order
+          (isVerified()
+            && existing().status == 'en_progreso'
+            && existing().assignedTechId == request.auth.uid
+            && incoming().status == 'completada'
+            && incoming().assignedTechId == existing().assignedTechId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'ontSerial', 'powerDbm', 'completionNotes', 'updatedAt'
+            ])) ||
+          // Tier 2C: Assigned technician releases an in-progress order back to available
+          (isVerified()
+            && existing().status == 'en_progreso'
+            && existing().assignedTechId == request.auth.uid
+            && incoming().status == 'disponible'
+            && incoming().assignedTechId == ''
+            && incoming().assignedTechName == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedTechId', 'assignedTechName', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /incomes/{incomeId} (Strictly Admin-only)
+    // ------------------------------------------------------------------
+    match /incomes/{incomeId} {
+      allow get: if isValidId(incomeId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(incomeId) && isAdmin() && isValidIncome(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(incomeId) && isAdmin() && isValidIncome(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'description', 'category', 'amountUsd', 'amountBs', 'bcvRate',
+          'date', 'clientName', 'method'
+        ]);
+      allow delete: if isValidId(incomeId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /expenses/{expenseId} (Strictly Admin-only)
+    // ------------------------------------------------------------------
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(expenseId) && isAdmin() && isValidExpense(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(expenseId) && isAdmin() && isValidExpense(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'description', 'category', 'amountUsd', 'amountBs', 'bcvRate',
+          'date', 'paymentMethod', 'vendor', 'receiptRef'
+        ]);
+      allow delete: if isValidId(expenseId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /meta/{docId} (One-time demo seed flag)
+    // ------------------------------------------------------------------
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) && isAdmin() && isValidMeta(incoming())
+        && incoming().seededBy == request.auth.uid
+        && incoming().seededAt == request.time;
+      allow update: if isValidId(docId) && isAdmin() && isValidMeta(incoming())
+        && incoming().seededBy == request.auth.uid
+        && incoming().seededAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'seededAt', 'seededBy']);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+  }
+}
