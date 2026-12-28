@@ -28,6 +28,7 @@ import type {
   UserProfile,
 } from './types';
 import { BOOTSTRAP_ADMIN_EMAIL, auth, googleProvider } from './lib/firebase';
+import { isSupabaseAuthConfigured, supabase } from './lib/supabase';
 import {
   DEFAULT_SETTINGS,
   ensureUserProfile,
@@ -171,37 +172,95 @@ export default function App() {
         return;
       }
 
+      if (isSupabaseAuthConfigured && supabase) {
+        const handleSupabaseUser = async (
+          sbUser: {
+            id: string;
+            email?: string;
+            email_confirmed_at?: string | null;
+            user_metadata?: { full_name?: string; name?: string };
+          } | null
+        ) => {
+          if (!active || isDemoMode()) return;
+          if (!sbUser || !sbUser.email) {
+            setDemoMode(false);
+            setUserProfile(null);
+            setAuthReady(true);
+            return;
+          }
+          try {
+            setDemoMode(false);
+            const displayName =
+              sbUser.user_metadata?.full_name ||
+              sbUser.user_metadata?.name ||
+              sbUser.email.split('@')[0];
+            const profile = await ensureUserProfile(
+              sbUser.id,
+              sbUser.email,
+              displayName,
+              Boolean(sbUser.email_confirmed_at)
+            );
+            setUserProfile(profile);
+            if (profile.role === 'admin' && intendedTargetRef.current === 'tecnico') {
+              setPreviewTechMode(true);
+            } else if (profile.role === 'admin') {
+              setPreviewTechMode(false);
+            } else if (intendedTargetRef.current === 'admin') {
+              setShowAdminAccessModal(true);
+            }
+          } catch (err) {
+            console.error(err);
+            setUserProfile(null);
+          } finally {
+            setAuthReady(true);
+          }
+        };
+
+        const {
+          data: { subscription },
+        } = supabase.auth.onAuthStateChange((_event, session) => {
+          void handleSupabaseUser(session?.user ?? null);
+        });
+        unsub = () => subscription.unsubscribe();
+
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        await handleSupabaseUser(session?.user ?? null);
+        return;
+      }
+
       unsub = onAuthStateChanged(auth, async (fbUser) => {
         if (!active) return;
         if (isDemoMode()) return;
         if (!fbUser || !fbUser.email) {
-        setDemoMode(false);
-        setUserProfile(null);
-        setAuthReady(true);
-        return;
-      }
-      try {
-        setDemoMode(false);
-        const profile = await ensureUserProfile(
-          fbUser.uid,
-          fbUser.email,
-          fbUser.displayName || fbUser.email.split('@')[0],
-          fbUser.emailVerified
-        );
-        setUserProfile(profile);
-        if (profile.role === 'admin' && intendedTargetRef.current === 'tecnico') {
-          setPreviewTechMode(true);
-        } else if (profile.role === 'admin') {
-          setPreviewTechMode(false);
-        } else if (intendedTargetRef.current === 'admin') {
-          setShowAdminAccessModal(true);
+          setDemoMode(false);
+          setUserProfile(null);
+          setAuthReady(true);
+          return;
         }
-      } catch (err) {
-        console.error(err);
-        setUserProfile(null);
-      } finally {
-        setAuthReady(true);
-      }
+        try {
+          setDemoMode(false);
+          const profile = await ensureUserProfile(
+            fbUser.uid,
+            fbUser.email,
+            fbUser.displayName || fbUser.email.split('@')[0],
+            fbUser.emailVerified
+          );
+          setUserProfile(profile);
+          if (profile.role === 'admin' && intendedTargetRef.current === 'tecnico') {
+            setPreviewTechMode(true);
+          } else if (profile.role === 'admin') {
+            setPreviewTechMode(false);
+          } else if (intendedTargetRef.current === 'admin') {
+            setShowAdminAccessModal(true);
+          }
+        } catch (err) {
+          console.error(err);
+          setUserProfile(null);
+        } finally {
+          setAuthReady(true);
+        }
       });
     };
 
@@ -305,6 +364,8 @@ export default function App() {
       await logoutSqliteSession();
       saveDemoSession(null);
       setDemoMode(false);
+    } else if (isSupabaseAuthConfigured && supabase) {
+      await supabase.auth.signOut();
     } else {
       await signOut(auth);
     }
@@ -551,7 +612,12 @@ export default function App() {
                       intendedTargetRef.current = 'admin';
                       setShowAdminAccessModal(false);
                       try {
-                        await signInWithPopup(auth, googleProvider);
+                        if (isSupabaseAuthConfigured && supabase) {
+                          await supabase.auth.signOut();
+                          setUserProfile(null);
+                        } else {
+                          await signInWithPopup(auth, googleProvider);
+                        }
                       } catch {
                         notify('No se pudo cambiar de cuenta.', 'err');
                       }

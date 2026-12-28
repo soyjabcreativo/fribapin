@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { isSupabaseAuthConfigured, supabase } from './supabase';
 
 const app = initializeApp(firebaseConfig);
 
@@ -10,13 +11,25 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'jabcreativo@gmail.com';
 
-export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+async function resolveBearerToken(): Promise<string> {
+  if (isSupabaseAuthConfigured && supabase) {
+    const { data, error } = await supabase.auth.getSession();
+    if (!error && data.session?.access_token) {
+      return data.session.access_token;
+    }
+  }
+
   await auth.authStateReady();
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Debes iniciar sesión con Google para continuar.');
+  if (user) {
+    return user.getIdToken();
   }
-  const token = await user.getIdToken();
+
+  throw new Error('Debes iniciar sesión para continuar.');
+}
+
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const token = await resolveBearerToken();
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
   if (!headers.has('Content-Type') && init.body) {
