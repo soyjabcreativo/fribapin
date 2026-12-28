@@ -1,7 +1,44 @@
 import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  authenticateUser,
+  bulkImportClients,
+  bulkImportLegacyCsv,
+  claimInstallation,
+  clearData,
+  completeInstallation,
+  createExpense,
+  createIncome,
+  createInstallation,
+  deleteClient,
+  deleteExpense,
+  deleteIncome,
+  deleteInstallation,
+  exportJsonBackup,
+  getDbStats,
+  getSessionUser,
+  getSettings,
+  listClients,
+  listExpenses,
+  listIncomes,
+  listInstallations,
+  listPayments,
+  listPlans,
+  listUsers,
+  migrateLocalSnapshot,
+  recordPaymentAtomic,
+  releaseInstallation,
+  revokeSession,
+  seedDemoRecords,
+  updateSettings,
+  updateUserRole,
+  upsertClient,
+  upsertPlan,
+} from './server/db.ts';
+import type { SessionUser } from './server/db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -308,9 +345,383 @@ async function getDeltaAmacuroGeo(): Promise<{
   return payload;
 }
 
+const SESSION_COOKIE_NAME = 'fibrapin_session';
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function extractSessionToken(req: Request): string {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[SESSION_COOKIE_NAME] || '';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isSecure =
+    req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const maxAge = 30 * 24 * 60 * 60;
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAge}`,
+    'HttpOnly',
+    isSecure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isSecure) {
+    attrs.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isSecure =
+    req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    isSecure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isSecure) {
+    attrs.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+interface AuthedRequest extends Request {
+  sessionUser?: SessionUser;
+  sessionToken?: string;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const token = extractSessionToken(req);
+  const user = getSessionUser(token);
+  if (!user) {
+    res.status(401).json({ error: 'Sesión no válida o expirada.' });
+    return;
+  }
+  req.sessionUser = user;
+  req.sessionToken = token;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    if (req.sessionUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Se requieren permisos de administrador.' });
+      return;
+    }
+    next();
+  });
+}
+
 async function createApp() {
   const app = express();
-  app.use(express.json());
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '10mb' }));
+
+  // ------------------------------------------------------------------
+  // Authentication & Session Endpoints (SQLite-backed)
+  // ------------------------------------------------------------------
+  app.post('/api/auth/login', (req, res) => {
+    const username = String(req.body?.username || '');
+    const password = String(req.body?.password || '');
+    const result = authenticateUser(username, password);
+    if (!result) {
+      res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      return;
+    }
+    setSessionCookie(req, res, result.token);
+    res.json({ token: result.token, user: result.user });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractSessionToken(req);
+    if (token) {
+      revokeSession(token);
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ user: req.sessionUser });
+  });
+
+  // ------------------------------------------------------------------
+  // SQLite Database Endpoints (strictly parameterized & RBAC checked)
+  // ------------------------------------------------------------------
+  app.get('/api/db/status', requireAdmin, (_req, res) => {
+    res.json(getDbStats());
+  });
+
+  app.get('/api/db/backup', requireAdmin, (_req, res) => {
+    const payload = exportJsonBackup();
+    const datePart = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="fibrapin-respaldo-${datePart}.json"`
+    );
+    res.send(JSON.stringify(payload, null, 2));
+  });
+
+  app.get('/api/db/settings', requireAdmin, (_req, res) => {
+    res.json(getSettings());
+  });
+
+  app.put('/api/db/settings', requireAdmin, (req, res) => {
+    if (!req.body || typeof req.body !== 'object') {
+      res.status(400).json({ error: 'Datos inválidos.' });
+      return;
+    }
+    updateSettings(req.body as Record<string, unknown>);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/db/plans', requireAuth, (req, res) => {
+    const activeOnly = req.query.active === '1';
+    res.json(listPlans(activeOnly));
+  });
+
+  app.post('/api/db/plans', requireAdmin, (req, res) => {
+    if (!req.body || !String(req.body.name || '').trim()) {
+      res.status(400).json({ error: 'El nombre del plan es obligatorio.' });
+      return;
+    }
+    const id = upsertPlan(req.body as Record<string, unknown>);
+    res.status(201).json({ id });
+  });
+
+  app.put('/api/db/plans/:id', requireAdmin, (req, res) => {
+    const id = upsertPlan((req.body || {}) as Record<string, unknown>, req.params.id);
+    res.json({ id });
+  });
+
+  app.get('/api/db/clients', requireAdmin, (req, res) => {
+    const lim = Number(req.query.limit) || 5000;
+    res.json(listClients(lim));
+  });
+
+  app.post('/api/db/clients', requireAdmin, (req: AuthedRequest, res) => {
+    if (!req.body || typeof req.body !== 'object') {
+      res.status(400).json({ error: 'Datos de cliente inválidos.' });
+      return;
+    }
+    const id = upsertClient(req.body as Record<string, unknown>, req.sessionUser!.uid);
+    res.status(201).json({ id });
+  });
+
+  app.put('/api/db/clients/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const id = upsertClient(
+      (req.body || {}) as Record<string, unknown>,
+      req.sessionUser!.uid,
+      req.params.id
+    );
+    res.json({ id });
+  });
+
+  app.delete('/api/db/clients/:id', requireAdmin, (req, res) => {
+    const removed = deleteClient(req.params.id);
+    res.json({ ok: removed });
+  });
+
+  app.post('/api/db/clients/import', requireAdmin, (req: AuthedRequest, res) => {
+    const rows = req.body?.rows;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      res.status(400).json({ error: 'No se recibieron filas para importar.' });
+      return;
+    }
+    if (rows.length > 5000) {
+      res.status(400).json({ error: 'Máximo 5000 registros por lote.' });
+      return;
+    }
+    const imported = bulkImportClients(rows as Record<string, unknown>[], req.sessionUser!.uid);
+    res.json({ imported });
+  });
+
+  app.post('/api/db/clients/import-legacy', requireAdmin, (req: AuthedRequest, res) => {
+    const newClients = Array.isArray(req.body?.newClients) ? req.body.newClients : [];
+    const existingMatches = Array.isArray(req.body?.existingMatches)
+      ? req.body.existingMatches
+      : [];
+    const payments = Array.isArray(req.body?.payments) ? req.body.payments : [];
+    const bcvRate = Number(req.body?.bcvRate) || 949.22;
+    const includeIncomes = Boolean(req.body?.includeIncomes);
+
+    if (newClients.length + existingMatches.length + payments.length > 12000) {
+      res.status(400).json({ error: 'El lote supera el límite permitido.' });
+      return;
+    }
+
+    const result = bulkImportLegacyCsv(
+      { newClients, existingMatches, payments },
+      req.sessionUser!.uid,
+      bcvRate,
+      includeIncomes
+    );
+    res.json(result);
+  });
+
+  app.post('/api/db/clients/migrate-local', requireAdmin, (req: AuthedRequest, res) => {
+    if (!req.body || typeof req.body !== 'object') {
+      res.status(400).json({ error: 'Datos de migración inválidos.' });
+      return;
+    }
+    const result = migrateLocalSnapshot(req.body, req.sessionUser!.uid);
+    res.json(result);
+  });
+
+  app.get('/api/db/payments', requireAdmin, (req, res) => {
+    const lim = Number(req.query.limit) || 2000;
+    res.json(listPayments(lim));
+  });
+
+  app.post('/api/db/payments/atomic', requireAdmin, (req: AuthedRequest, res) => {
+    try {
+      const id = recordPaymentAtomic((req.body || {}) as Record<string, unknown>, req.sessionUser!.uid);
+      res.status(201).json({ id });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo registrar el pago.';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/db/installations', requireAuth, (req: AuthedRequest, res) => {
+    const lim = Number(req.query.limit) || 500;
+    res.json(listInstallations(req.sessionUser!, lim));
+  });
+
+  app.post('/api/db/installations', requireAdmin, (req: AuthedRequest, res) => {
+    const id = createInstallation((req.body || {}) as Record<string, unknown>, req.sessionUser!.uid);
+    res.status(201).json({ id });
+  });
+
+  app.delete('/api/db/installations/:id', requireAdmin, (req, res) => {
+    res.json({ ok: deleteInstallation(req.params.id) });
+  });
+
+  app.post('/api/db/installations/:id/claim', requireAuth, (req: AuthedRequest, res) => {
+    const result = claimInstallation(req.params.id, req.sessionUser!);
+    if (result === 'not_found') {
+      res.status(404).json({ error: 'Orden no encontrada.' });
+      return;
+    }
+    if (result === 'forbidden') {
+      res.status(403).json({ error: 'No tienes permisos sobre esta orden.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/db/installations/:id/release', requireAuth, (req: AuthedRequest, res) => {
+    const result = releaseInstallation(req.params.id, req.sessionUser!);
+    if (result === 'not_found') {
+      res.status(404).json({ error: 'Orden no encontrada.' });
+      return;
+    }
+    if (result === 'forbidden') {
+      res.status(403).json({ error: 'No tienes permisos sobre esta orden.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/db/installations/:id/complete', requireAuth, (req: AuthedRequest, res) => {
+    const result = completeInstallation(
+      req.params.id,
+      (req.body || {}) as Record<string, unknown>,
+      req.sessionUser!
+    );
+    if (result === 'not_found') {
+      res.status(404).json({ error: 'Orden no encontrada.' });
+      return;
+    }
+    if (result === 'forbidden') {
+      res.status(403).json({ error: 'No tienes permisos sobre esta orden.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/db/incomes', requireAdmin, (req, res) => {
+    const lim = Number(req.query.limit) || 2000;
+    res.json(listIncomes(lim));
+  });
+
+  app.post('/api/db/incomes', requireAdmin, (req: AuthedRequest, res) => {
+    const id = createIncome((req.body || {}) as Record<string, unknown>, req.sessionUser!.uid);
+    res.status(201).json({ id });
+  });
+
+  app.delete('/api/db/incomes/:id', requireAdmin, (req, res) => {
+    res.json({ ok: deleteIncome(req.params.id) });
+  });
+
+  app.get('/api/db/expenses', requireAdmin, (req, res) => {
+    const lim = Number(req.query.limit) || 1000;
+    res.json(listExpenses(lim));
+  });
+
+  app.post('/api/db/expenses', requireAdmin, (req: AuthedRequest, res) => {
+    const id = createExpense((req.body || {}) as Record<string, unknown>, req.sessionUser!.uid);
+    res.status(201).json({ id });
+  });
+
+  app.delete('/api/db/expenses/:id', requireAdmin, (req, res) => {
+    res.json({ ok: deleteExpense(req.params.id) });
+  });
+
+  app.get('/api/db/users', requireAdmin, (_req, res) => {
+    res.json(listUsers());
+  });
+
+  app.put('/api/db/users/:uid/role', requireAdmin, (req: AuthedRequest, res) => {
+    const newRole = req.body?.role;
+    if (newRole !== 'admin' && newRole !== 'tecnico') {
+      res.status(400).json({ error: 'Rol inválido.' });
+      return;
+    }
+    if (req.params.uid === req.sessionUser!.uid) {
+      res.status(400).json({ error: 'No puedes cambiar tu propio rol.' });
+      return;
+    }
+    const ok = updateUserRole(req.params.uid, newRole);
+    res.json({ ok });
+  });
+
+  app.post('/api/db/cleanup', requireAdmin, (req, res) => {
+    const demoOnly = Boolean(req.body?.demoOnly);
+    const keepPlans = req.body?.keepPlans !== false;
+    const removedCount = clearData({ demoOnly, keepPlans });
+    res.json({ removedCount });
+  });
+
+  app.post('/api/db/seed-demo', requireAdmin, (req: AuthedRequest, res) => {
+    const bcvRate = Number(req.body?.bcvRate) || 949.22;
+    seedDemoRecords(req.sessionUser!.uid, bcvRate);
+    res.json({ ok: true });
+  });
 
   // Live Venezuelan Exchange Rates: BCV USD, BCV EUR, Binance P2P USDT/VES, Paralelo
   app.get('/api/rates', async (req, res) => {

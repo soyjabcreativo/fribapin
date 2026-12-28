@@ -44,11 +44,12 @@ import {
   seedDemoDataset,
   setDemoMode,
 } from './lib/dataService';
+import { saveDemoSession } from './lib/demoStore';
 import {
-  DEMO_USERS,
-  getSavedDemoSession,
-  saveDemoSession,
-} from './lib/demoStore';
+  loginWithSqlite,
+  logoutSqliteSession,
+  restoreSqliteSession,
+} from './lib/sqliteClient';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { ClientsView } from './components/ClientsView';
@@ -157,19 +158,24 @@ export default function App() {
   }, [loadLiveRates]);
 
   useEffect(() => {
-    const savedDemo = getSavedDemoSession();
-    if (savedDemo) {
-      setDemoMode(true);
-      setUserProfile(savedDemo);
-      setAuthReady(true);
-      return;
-    }
-    testFirestoreConnection();
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (getSavedDemoSession()) {
+    let active = true;
+    let unsub: (() => void) | undefined;
+
+    const initAuth = async () => {
+      const sqliteUser = await restoreSqliteSession();
+      if (!active) return;
+      if (sqliteUser) {
+        setDemoMode(true);
+        setUserProfile(sqliteUser);
+        setAuthReady(true);
         return;
       }
-      if (!fbUser || !fbUser.email) {
+
+      testFirestoreConnection();
+      unsub = onAuthStateChanged(auth, async (fbUser) => {
+        if (!active) return;
+        if (isDemoMode()) return;
+        if (!fbUser || !fbUser.email) {
         setDemoMode(false);
         setUserProfile(null);
         setAuthReady(true);
@@ -197,8 +203,14 @@ export default function App() {
       } finally {
         setAuthReady(true);
       }
-    });
-    return () => unsub();
+      });
+    };
+
+    void initAuth();
+    return () => {
+      active = false;
+      unsub?.();
+    };
   }, []);
 
   const loadWorkspaceData = useCallback(async (profile: UserProfile) => {
@@ -238,7 +250,12 @@ export default function App() {
       }
     } catch (err) {
       console.error(err);
-      notify('Error cargando los datos desde la nube.', 'err');
+      notify(
+        isDemoMode()
+          ? 'Error cargando los datos desde SQLite.'
+          : 'Error cargando los datos desde la nube.',
+        'err'
+      );
     } finally {
       setLoadingData(false);
     }
@@ -272,20 +289,21 @@ export default function App() {
 
   const handleDemoLogin = (profile: UserProfile) => {
     setDemoMode(true);
-    saveDemoSession(profile);
+    saveDemoSession(null);
     setPreviewTechMode(false);
     setShowAdminAccessModal(false);
     setActiveTab('resumen');
     setUserProfile(profile);
     notify(
       profile.role === 'admin'
-        ? 'Sesión de prueba iniciada como demoadmin (Panel administrativo).'
-        : 'Sesión de prueba iniciada como demotec (Portal técnico).'
+        ? 'Sesión iniciada como demoadmin (SQLite activo).'
+        : 'Sesión iniciada como demotec (Portal técnico).'
     );
   };
 
   const handleSignOut = async () => {
     if (isDemoMode()) {
+      await logoutSqliteSession();
       saveDemoSession(null);
       setDemoMode(false);
     } else {
@@ -492,7 +510,7 @@ export default function App() {
               <p className="text-xs text-slate-500 leading-relaxed">
                 {isDemoMode() ? (
                   <>
-                    Estás en modo de prueba local. Cambia a la cuenta{' '}
+                    Sesión iniciada con base de datos SQLite en servidor. Cambia a la cuenta{' '}
                     <span className="font-mono">demoadmin</span> para acceder a clientes, pagos BDV
                     y finanzas.
                   </>
@@ -515,7 +533,14 @@ export default function App() {
                 {isDemoMode() ? (
                   <button
                     type="button"
-                    onClick={() => handleDemoLogin(DEMO_USERS.demoadmin.profile)}
+                    onClick={async () => {
+                      try {
+                        const { user } = await loginWithSqlite('demoadmin', 'demoadmin');
+                        handleDemoLogin(user);
+                      } catch {
+                        notify('No se pudo cambiar a la cuenta administradora.', 'err');
+                      }
+                    }}
                     className="px-4 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg cursor-pointer whitespace-nowrap"
                   >
                     Entrar como demoadmin

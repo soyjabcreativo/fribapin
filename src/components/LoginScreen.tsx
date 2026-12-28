@@ -3,7 +3,7 @@ import { signInWithPopup } from 'firebase/auth';
 import { ArrowRight, ShieldCheck, Wrench } from 'lucide-react';
 import type { UserProfile } from '../types';
 import { auth, googleProvider } from '../lib/firebase';
-import { authenticateDemoUser } from '../lib/demoStore';
+import { loginWithSqlite } from '../lib/sqliteClient';
 import { PWAInstallButton } from './PWAInstallButton';
 
 const LOGIN_FIBER_IMG = '/src/assets/images/fibrapin_login_fiber_1798469237946.jpg';
@@ -20,24 +20,40 @@ export function LoginScreen({ onSelectTarget, onDemoLogin }: LoginScreenProps) {
   const [errorMsg, setErrorMsg] = useState('');
   const [imgFailed, setImgFailed] = useState(false);
 
-  const handleDemoSubmit = (e: React.FormEvent) => {
+  const [loginLoading, setLoginLoading] = useState(false);
+
+  const handleDemoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    const matched = authenticateDemoUser(username, password);
-    if (!matched) {
-      setErrorMsg('Usuario o contraseña incorrectos. Prueba con demoadmin / demoadmin o demotec / demotec.');
-      return;
+    setLoginLoading(true);
+    try {
+      const { user } = await loginWithSqlite(username, password);
+      onDemoLogin(user);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `${err.message} Prueba con demoadmin / demoadmin o demotec / demotec.`
+          : 'Usuario o contraseña incorrectos. Prueba con demoadmin / demoadmin o demotec / demotec.'
+      );
+    } finally {
+      setLoginLoading(false);
     }
-    onDemoLogin(matched);
   };
 
-  const handleQuickDemo = (user: 'demoadmin' | 'demotec') => {
+  const handleQuickDemo = async (userKey: 'demoadmin' | 'demotec') => {
     setErrorMsg('');
-    setUsername(user);
-    setPassword(user);
-    const matched = authenticateDemoUser(user, user);
-    if (matched) {
-      onDemoLogin(matched);
+    setUsername(userKey);
+    setPassword(userKey);
+    setLoginLoading(true);
+    try {
+      const { user } = await loginWithSqlite(userKey, userKey);
+      onDemoLogin(user);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo iniciar sesión en el servidor SQLite.'
+      );
+    } finally {
+      setLoginLoading(false);
     }
   };
 
@@ -147,9 +163,10 @@ export function LoginScreen({ onSelectTarget, onDemoLogin }: LoginScreenProps) {
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg transition-colors cursor-pointer"
+              disabled={loginLoading}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
             >
-              <span>Iniciar sesión</span>
+              <span>{loginLoading ? 'Iniciando sesión...' : 'Iniciar sesión'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -160,24 +177,26 @@ export function LoginScreen({ onSelectTarget, onDemoLogin }: LoginScreenProps) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => handleQuickDemo('demoadmin')}
-                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0B4F9C] bg-[#0B4F9C]/5 hover:bg-[#0B4F9C]/10 border border-[#0B4F9C]/20 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  disabled={loginLoading}
+                  onClick={() => void handleQuickDemo('demoadmin')}
+                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0B4F9C] bg-[#0B4F9C]/5 hover:bg-[#0B4F9C]/10 border border-[#0B4F9C]/20 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>demoadmin</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleQuickDemo('demotec')}
-                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  disabled={loginLoading}
+                  onClick={() => void handleQuickDemo('demotec')}
+                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Wrench className="w-3.5 h-3.5 shrink-0" />
                   <span>demotec</span>
                 </button>
               </div>
               <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
-                Los usuarios de prueba guardan cambios localmente en este navegador sin alterar la
-                base de datos real en la nube.
+                Los cambios y clientes importados se guardan de forma permanente en la base de datos
+                SQLite del servidor.
               </p>
             </div>
           </form>

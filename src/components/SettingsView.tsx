@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Plus, Save, Smartphone, Trash2, Upload, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Database, Download, Plus, Save, Smartphone, Trash2, Upload, X } from 'lucide-react';
 import type {
   ClientRecord,
   CompanySettings,
@@ -13,11 +13,19 @@ import type {
 import { formatUsd } from '../lib/format';
 import {
   clearAllOrDemoData,
+  getLocalMigrationSummary,
+  isDemoMode,
+  migrateLocalDataToSqlite,
   savePlan,
   saveSettings,
   updateUserRoleAdmin,
 } from '../lib/dataService';
 import { isSeededRecordId } from '../lib/demoStore';
+import {
+  downloadSqliteBackup,
+  fetchSqliteStatus,
+  type SqliteDbStats,
+} from '../lib/sqliteClient';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
@@ -63,6 +71,64 @@ export function SettingsView({
   const [keepPlans, setKeepPlans] = useState(true);
   const [cleanupMode, setCleanupMode] = useState<'demoOnly' | 'all' | null>(null);
   const [cleaning, setCleaning] = useState(false);
+
+  const [dbStats, setDbStats] = useState<SqliteDbStats | null>(null);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [localSummary, setLocalSummary] = useState(() => getLocalMigrationSummary());
+  const sqliteActive = isDemoMode();
+
+  useEffect(() => {
+    if (!sqliteActive) return;
+    let active = true;
+    fetchSqliteStatus()
+      .then((stats) => {
+        if (active) setDbStats(stats);
+      })
+      .catch(() => {
+        // Ignore transient status error
+      });
+    return () => {
+      active = false;
+    };
+  }, [sqliteActive, clients.length, payments.length, orders.length, incomes.length, expenses.length]);
+
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      await downloadSqliteBackup();
+      onNotify('Respaldo JSON descargado correctamente.');
+    } catch {
+      onNotify('No se pudo descargar el respaldo de la base de datos.', 'err');
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const handleMigrateLocal = async () => {
+    setMigrating(true);
+    try {
+      const res = await migrateLocalDataToSqlite();
+      await onReload();
+      setLocalSummary({ realClients: 0, realPayments: 0, totalReal: 0 });
+      onNotify(
+        res.imported > 0
+          ? `Se migraron ${res.imported} registros del navegador a SQLite.`
+          : 'Tus datos del navegador ya estaban guardados en SQLite.'
+      );
+    } catch {
+      onNotify('No se pudieron migrar los datos locales a SQLite.', 'err');
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const fmtSize = (bytes?: number) => {
+    if (!bytes) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
 
   const dataCounts = useMemo(() => {
     const allItems = [...clients, ...payments, ...orders, ...incomes, ...expenses];
@@ -165,6 +231,81 @@ export function SettingsView({
           <PWAInstallButton variant="card" onNotify={onNotify} />
         </div>
       </div>
+
+      {/* SQLite Persistent Storage Card */}
+      {sqliteActive && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <Database className="w-5 h-5 text-[#0B4F9C] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Base de datos SQLite en servidor
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Todos los clientes importados, pagos y fechas de corte se conservan en disco de
+                  forma persistente entre sesiones, recargas y dispositivos.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={downloadingBackup}
+              onClick={() => void handleDownloadBackup()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{downloadingBackup ? 'Generando...' : 'Descargar respaldo'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+              <p className="text-slate-500">Archivo SQLite</p>
+              <p className="text-xs font-semibold font-mono text-slate-900 mt-1 truncate">
+                {dbStats?.fileName || 'fibrapin.sqlite'}
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+              <p className="text-slate-500">Tamaño en disco</p>
+              <p className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                {fmtSize(dbStats?.sizeBytes)}
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+              <p className="text-slate-500">Clientes guardados</p>
+              <p className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                {dbStats?.counts.clients ?? clients.length}
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+              <p className="text-slate-500">Pagos guardados</p>
+              <p className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                {dbStats?.counts.payments ?? payments.length}
+              </p>
+            </div>
+          </div>
+
+          {localSummary.totalReal > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+              <p className="text-xs text-amber-800">
+                Se detectaron <strong>{localSummary.realClients}</strong> clientes y{' '}
+                <strong>{localSummary.realPayments}</strong> pagos reales guardados anteriormente en
+                este navegador. Puedes pasarlos a SQLite con un clic.
+              </p>
+              <button
+                type="button"
+                disabled={migrating}
+                onClick={() => void handleMigrateLocal()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{migrating ? 'Migrando...' : 'Migrar a SQLite'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Data Cleanup & Go-Live Card */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">

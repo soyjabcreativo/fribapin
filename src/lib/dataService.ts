@@ -32,15 +32,8 @@ import {
 } from './firebase';
 import { addOneMonth, computeClientStatus, currentMonthLabel, sanitizeStr, todayIso } from './format';
 import type { LegacyCsvImportResult, ParsedClientImportRow } from './excel';
-import {
-  clearDemoDatabase,
-  demoUid,
-  extendClientCutoffDemo,
-  isSeededRecordId,
-  loadDemoDb,
-  resetDemoDb,
-  saveDemoDb,
-} from './demoStore';
+import { isSeededRecordId, loadDemoDb } from './demoStore';
+import { apiRequest } from './sqliteClient';
 
 let demoModeActive = false;
 
@@ -117,7 +110,9 @@ export async function ensureUserProfile(
 }
 
 export async function fetchSettings(): Promise<CompanySettings> {
-  if (demoModeActive) return { ...loadDemoDb().settings };
+  if (demoModeActive) {
+    return apiRequest<CompanySettings>('/api/db/settings');
+  }
   try {
     const snap = await getDoc(doc(db, 'settings', 'general'));
     if (!snap.exists()) return DEFAULT_SETTINGS;
@@ -139,9 +134,10 @@ export async function fetchSettings(): Promise<CompanySettings> {
 
 export async function saveSettings(settings: CompanySettings): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.settings = { ...settings };
-    saveDemoDb(ddb);
+    await apiRequest('/api/db/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
     return;
   }
   try {
@@ -163,10 +159,7 @@ export async function saveSettings(settings: CompanySettings): Promise<void> {
 
 export async function fetchPlans(activeOnly = false): Promise<InternetPlan[]> {
   if (demoModeActive) {
-    const plans = loadDemoDb().plans;
-    return (activeOnly ? plans.filter((p) => p.active) : [...plans]).sort(
-      (a, b) => a.speedMbps - b.speedMbps
-    );
+    return apiRequest<InternetPlan[]>(`/api/db/plans${activeOnly ? '?active=1' : ''}`);
   }
   try {
     const q = activeOnly
@@ -190,13 +183,17 @@ export async function fetchPlans(activeOnly = false): Promise<InternetPlan[]> {
 
 export async function savePlan(plan: Omit<InternetPlan, 'id'>, existingId?: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
     if (existingId) {
-      ddb.plans = ddb.plans.map((p) => (p.id === existingId ? { ...plan, id: existingId } : p));
+      await apiRequest(`/api/db/plans/${encodeURIComponent(existingId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(plan),
+      });
     } else {
-      ddb.plans.push({ ...plan, id: demoUid('demo_plan') });
+      await apiRequest('/api/db/plans', {
+        method: 'POST',
+        body: JSON.stringify(plan),
+      });
     }
-    saveDemoDb(ddb);
     return;
   }
   try {
@@ -225,13 +222,7 @@ export async function savePlan(plan: Omit<InternetPlan, 'id'>, existingId?: stri
 
 export async function fetchClients(maxCount = 3000): Promise<ClientRecord[]> {
   if (demoModeActive) {
-    return loadDemoDb()
-      .clients.map((c) => ({
-        ...c,
-        status: computeClientStatus(c.cutoffDate, c.status),
-      }))
-      .sort((a, b) => a.cutoffDate.localeCompare(b.cutoffDate))
-      .slice(0, maxCount);
+    return apiRequest<ClientRecord[]>(`/api/db/clients?limit=${encodeURIComponent(String(maxCount))}`);
   }
   try {
     const q = query(collection(db, 'clients'), orderBy('cutoffDate', 'asc'), limit(maxCount));
@@ -275,38 +266,21 @@ export async function saveClient(
   existingId?: string
 ): Promise<string> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    const id = existingId || demoUid('demo_cli');
-    const clean: ClientRecord = {
-      id,
-      firstName: sanitizeStr(payload.firstName, 80),
-      lastName: sanitizeStr(payload.lastName, 80),
-      cedula: sanitizeStr(payload.cedula, 24).toUpperCase(),
-      address: sanitizeStr(payload.address, 240),
-      state: sanitizeStr(payload.state || 'Delta Amacuro', 80),
-      municipality: sanitizeStr(payload.municipality || '', 80),
-      city: sanitizeStr(payload.city || '', 80),
-      parish: sanitizeStr(payload.parish || '', 100),
-      sector: sanitizeStr(payload.sector || '', 100),
-      zone: sanitizeStr(payload.zone || payload.sector || '', 100),
-      phone: sanitizeStr(payload.phone, 32),
-      email: sanitizeStr(payload.email, 140),
-      planName: sanitizeStr(payload.planName, 80),
-      planSpeedMbps: Math.max(0, Number(payload.planSpeedMbps) || 0),
-      monthlyFeeUsd: Math.max(0, Number(payload.monthlyFeeUsd) || 0),
-      installationDate: payload.installationDate,
-      cutoffDate: payload.cutoffDate,
-      status: payload.status,
-      lastPaymentDate: sanitizeStr(payload.lastPaymentDate, 20),
-      createdBy: uid,
-    };
     if (existingId) {
-      ddb.clients = ddb.clients.map((c) => (c.id === existingId ? clean : c));
-    } else {
-      ddb.clients.unshift(clean);
+      const res = await apiRequest<{ id: string }>(
+        `/api/db/clients/${encodeURIComponent(existingId)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      );
+      return res.id;
     }
-    saveDemoDb(ddb);
-    return id;
+    const res = await apiRequest<{ id: string }>('/api/db/clients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.id;
   }
   try {
     const clean = {
@@ -351,9 +325,9 @@ export async function saveClient(
 
 export async function removeClient(clientId: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.clients = ddb.clients.filter((c) => c.id !== clientId);
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/clients/${encodeURIComponent(clientId)}`, {
+      method: 'DELETE',
+    });
     return;
   }
   try {
@@ -369,35 +343,12 @@ export async function batchImportClients(
   onProgress?: (done: number, total: number) => void
 ): Promise<number> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    rows.forEach((row) => {
-      ddb.clients.push({
-        id: demoUid('demo_cli'),
-        firstName: sanitizeStr(row.firstName, 80),
-        lastName: sanitizeStr(row.lastName, 80),
-        cedula: sanitizeStr(row.cedula, 24).toUpperCase(),
-        address: sanitizeStr(row.address, 240),
-        state: sanitizeStr(row.state || 'Delta Amacuro', 80),
-        municipality: sanitizeStr(row.municipality || '', 80),
-        city: sanitizeStr(row.city || '', 80),
-        parish: sanitizeStr(row.parish || '', 100),
-        sector: sanitizeStr(row.sector || '', 100),
-        zone: sanitizeStr(row.zone || row.sector || '', 100),
-        phone: sanitizeStr(row.phone, 32),
-        email: sanitizeStr(row.email, 140),
-        planName: sanitizeStr(row.planName, 80),
-        planSpeedMbps: Math.max(0, Number(row.planSpeedMbps) || 0),
-        monthlyFeeUsd: Math.max(0, Number(row.monthlyFeeUsd) || 0),
-        installationDate: row.installationDate,
-        cutoffDate: row.cutoffDate,
-        status: row.status,
-        lastPaymentDate: '',
-        createdBy: uid,
-      });
+    const res = await apiRequest<{ imported: number }>('/api/db/clients/import', {
+      method: 'POST',
+      body: JSON.stringify({ rows }),
     });
-    saveDemoDb(ddb);
-    onProgress?.(rows.length, rows.length);
-    return rows.length;
+    onProgress?.(res.imported, rows.length);
+    return res.imported;
   }
   const CHUNK_SIZE = 350;
   let imported = 0;
@@ -457,109 +408,22 @@ export async function batchImportLegacyCsv(
     (includeIncomes ? data.payments.length : 0);
 
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    const clientIdMap = new Map<string, string>();
-    const clientCedulaMap = new Map<string, string>();
-
-    data.newClients.forEach((c) => {
-      const id = demoUid('demo_cli');
-      clientIdMap.set(c.clientKey, id);
-      clientCedulaMap.set(c.clientKey, c.cedula);
-      ddb.clients.unshift({
-        id,
-        firstName: sanitizeStr(c.firstName, 80),
-        lastName: sanitizeStr(c.lastName, 80),
-        cedula: sanitizeStr(c.cedula, 24).toUpperCase(),
-        address: sanitizeStr(c.address, 240),
-        state: 'Delta Amacuro',
-        municipality: 'Tucupita',
-        city: 'Tucupita',
-        parish: '',
-        sector: sanitizeStr(c.sector, 100),
-        zone: sanitizeStr(c.sector, 100),
-        phone: sanitizeStr(c.phone, 32),
-        email: '',
-        planName: sanitizeStr(c.planName, 80),
-        planSpeedMbps: Math.max(0, Number(c.planSpeedMbps) || 0),
-        monthlyFeeUsd: Math.max(0, Number(c.monthlyFeeUsd) || 0),
-        installationDate: c.installationDate,
-        cutoffDate: c.cutoffDate,
-        status: c.status,
-        lastPaymentDate: c.lastPaymentDate,
-        createdBy: uid,
-      });
-    });
-
-    data.existingMatches.forEach((m) => {
-      if (!m.existingClientId) return;
-      clientIdMap.set(m.clientKey, m.existingClientId);
-      clientCedulaMap.set(m.clientKey, m.cedula);
-      ddb.clients = ddb.clients.map((c) =>
-        c.id === m.existingClientId
-          ? {
-              ...c,
-              cutoffDate: m.cutoffDate,
-              lastPaymentDate: m.lastPaymentDate,
-              status: m.status,
-              sector: c.sector || m.sector,
-              zone: c.zone || m.sector,
-            }
-          : c
-      );
-    });
-
-    data.payments.forEach((p) => {
-      const clientId = p.existingClientId || clientIdMap.get(p.clientKey) || demoUid('demo_cli');
-      const cedula = clientCedulaMap.get(p.clientKey) || 'P-0000000';
-      const amountBs = Number((p.amountUsd * safeRate).toFixed(2));
-      const paymentId = demoUid('demo_pay');
-      ddb.payments.unshift({
-        id: paymentId,
-        clientId,
-        clientName: sanitizeStr(p.fullName, 160),
-        cedula: sanitizeStr(cedula, 24),
-        reference: sanitizeStr(p.reference, 40),
-        originBank: p.method === 'pago_movil_bdv' || p.method === 'transferencia_bdv' ? 'Sistema anterior (CSV)' : '',
-        payerPhone: sanitizeStr(p.phone, 32),
-        payerCedula: sanitizeStr(cedula, 24),
-        amountBs,
-        amountUsd: p.amountUsd,
+    const res = await apiRequest<{
+      clientsCreated: number;
+      clientsUpdated: number;
+      paymentsCreated: number;
+    }>('/api/db/clients/import-legacy', {
+      method: 'POST',
+      body: JSON.stringify({
+        newClients: data.newClients,
+        existingMatches: data.existingMatches,
+        payments: data.payments,
         bcvRate: safeRate,
-        paymentDate: p.paymentDate,
-        monthCovered: sanitizeStr(p.monthCovered, 40),
-        method: p.method,
-        status: 'confirmado',
-        bdvResponseCode: 'CSV',
-        bdvConciliationId: '',
-        bdvMode: 'demo',
-        notes: sanitizeStr(`Importado CSV anterior · ${p.rawMethod}`, 240),
-        createdBy: uid,
-      });
-
-      if (includeIncomes) {
-        ddb.incomes.unshift({
-          id: demoUid('demo_inc'),
-          description: sanitizeStr(`Mensualidad ${p.monthCovered} — ${p.fullName}`, 200),
-          category: 'mensualidad',
-          amountUsd: p.amountUsd,
-          amountBs,
-          bcvRate: safeRate,
-          date: p.paymentDate,
-          paymentId,
-          clientName: sanitizeStr(p.fullName, 160),
-          method: p.method,
-          createdBy: uid,
-        });
-      }
+        includeIncomes,
+      }),
     });
-
-    saveDemoDb(ddb);
     onProgress?.(totalOps, totalOps);
-    return {
-      clientsCreated: data.newClients.length,
-      clientsUpdated: data.existingMatches.length,
-      paymentsCreated: data.payments.length,
-    };
+    return res;
   }
 
   // Firestore mode: pre-generate client document refs so payments point to real IDs
@@ -690,9 +554,7 @@ export async function batchImportLegacyCsv(
 
 export async function fetchPayments(maxCount = 300): Promise<PaymentRecord[]> {
   if (demoModeActive) {
-    return [...loadDemoDb().payments]
-      .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
-      .slice(0, maxCount);
+    return apiRequest<PaymentRecord[]>(`/api/db/payments?limit=${encodeURIComponent(String(maxCount))}`);
   }
   try {
     const q = query(collection(db, 'payments'), orderBy('paymentDate', 'desc'), limit(maxCount));
@@ -746,54 +608,27 @@ export async function recordConfirmedPaymentAtomic(params: {
   uid: string;
 }): Promise<string> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    const paymentId = demoUid('demo_pay');
-    const clientName = `${params.client.firstName} ${params.client.lastName}`;
-    ddb.payments.unshift({
-      id: paymentId,
-      clientId: params.client.id,
-      clientName: sanitizeStr(clientName, 160),
-      cedula: sanitizeStr(params.client.cedula, 24),
-      reference: sanitizeStr(params.reference, 40),
-      originBank: sanitizeStr(params.originBank, 80),
-      payerPhone: sanitizeStr(params.payerPhone, 32),
-      payerCedula: sanitizeStr(params.payerCedula, 24),
-      amountBs: Math.max(0, Number(params.amountBs.toFixed(2))),
-      amountUsd: Math.max(0, Number(params.amountUsd.toFixed(2))),
-      bcvRate: Math.max(0.01, Number(params.bcvRate)),
-      paymentDate: params.paymentDate,
-      monthCovered: sanitizeStr(params.monthCovered, 40),
-      method: params.method,
-      status: params.status,
-      bdvResponseCode: sanitizeStr(params.bdvResponseCode, 20),
-      bdvConciliationId: sanitizeStr(params.bdvConciliationId, 80),
-      bdvMode: 'demo',
-      notes: sanitizeStr(params.notes, 240),
-      createdBy: params.uid,
+    const res = await apiRequest<{ id: string }>('/api/db/payments/atomic', {
+      method: 'POST',
+      body: JSON.stringify({
+        clientId: params.client.id,
+        reference: params.reference,
+        originBank: params.originBank,
+        payerPhone: params.payerPhone,
+        payerCedula: params.payerCedula,
+        amountBs: params.amountBs,
+        amountUsd: params.amountUsd,
+        bcvRate: params.bcvRate,
+        paymentDate: params.paymentDate,
+        monthCovered: params.monthCovered,
+        method: params.method,
+        status: params.status,
+        bdvResponseCode: params.bdvResponseCode,
+        bdvConciliationId: params.bdvConciliationId,
+        notes: params.notes,
+      }),
     });
-    if (params.status === 'confirmado') {
-      const newCutoff = extendClientCutoffDemo(params.client, params.paymentDate);
-      ddb.clients = ddb.clients.map((c) =>
-        c.id === params.client.id
-          ? { ...c, cutoffDate: newCutoff, status: 'activo', lastPaymentDate: params.paymentDate }
-          : c
-      );
-      ddb.incomes.unshift({
-        id: demoUid('demo_inc'),
-        description: sanitizeStr(`Mensualidad ${params.monthCovered} — ${clientName}`, 200),
-        category: 'mensualidad',
-        amountUsd: Math.max(0, Number(params.amountUsd.toFixed(2))),
-        amountBs: Math.max(0, Number(params.amountBs.toFixed(2))),
-        bcvRate: Math.max(0.01, Number(params.bcvRate)),
-        date: params.paymentDate,
-        paymentId,
-        clientName: sanitizeStr(clientName, 160),
-        method: sanitizeStr(params.method, 40),
-        createdBy: params.uid,
-      });
-    }
-    saveDemoDb(ddb);
-    return paymentId;
+    return res.id;
   }
   try {
     const batch = writeBatch(db);
@@ -860,9 +695,9 @@ export async function recordConfirmedPaymentAtomic(params: {
 
 export async function fetchInstallationsAdmin(maxCount = 200): Promise<InstallationOrder[]> {
   if (demoModeActive) {
-    return [...loadDemoDb().orders]
-      .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate))
-      .slice(0, maxCount);
+    return apiRequest<InstallationOrder[]>(
+      `/api/db/installations?limit=${encodeURIComponent(String(maxCount))}`
+    );
   }
   try {
     const q = query(collection(db, 'installations'), orderBy('scheduledDate', 'desc'), limit(maxCount));
@@ -873,12 +708,11 @@ export async function fetchInstallationsAdmin(maxCount = 200): Promise<Installat
   }
 }
 
-export async function fetchInstallationsForTechnician(uid: string): Promise<InstallationOrder[]> {
+export async function fetchInstallationsForTechnician(_uid: string): Promise<InstallationOrder[]> {
   if (demoModeActive) {
-    return loadDemoDb()
-      .orders.filter((o) => o.status === 'disponible' || o.assignedTechId === uid)
-      .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate));
+    return apiRequest<InstallationOrder[]>('/api/db/installations?limit=200');
   }
+  const uid = _uid;
   try {
     // Two scoped queries to satisfy strict Firestore list rules without blanket reads
     const availQ = query(
@@ -929,29 +763,11 @@ export async function createInstallationOrder(
   uid: string
 ): Promise<string> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    const id = demoUid('demo_ord');
-    ddb.orders.unshift({
-      id,
-      clientName: sanitizeStr(order.clientName, 160),
-      cedula: sanitizeStr(order.cedula, 24).toUpperCase(),
-      phone: sanitizeStr(order.phone, 32),
-      address: sanitizeStr(order.address, 240),
-      zone: sanitizeStr(order.zone, 100),
-      planName: sanitizeStr(order.planName, 80),
-      planSpeedMbps: Math.max(0, Number(order.planSpeedMbps) || 0),
-      scheduledDate: order.scheduledDate,
-      status: 'disponible',
-      assignedTechId: '',
-      assignedTechName: '',
-      notes: sanitizeStr(order.notes, 300),
-      ontSerial: '',
-      powerDbm: '',
-      completionNotes: '',
-      createdBy: uid,
+    const res = await apiRequest<{ id: string }>('/api/db/installations', {
+      method: 'POST',
+      body: JSON.stringify(order),
     });
-    saveDemoDb(ddb);
-    return id;
+    return res.id;
   }
   try {
     const ref = await addDoc(collection(db, 'installations'), {
@@ -980,17 +796,15 @@ export async function createInstallationOrder(
   }
 }
 
-export async function claimInstallationOrder(orderId: string, uid: string, techName: string): Promise<void> {
+export async function claimInstallationOrder(orderId: string, _uid: string, _techName: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.orders = ddb.orders.map((o) =>
-      o.id === orderId
-        ? { ...o, status: 'en_progreso', assignedTechId: uid, assignedTechName: sanitizeStr(techName, 120) }
-        : o
-    );
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/installations/${encodeURIComponent(orderId)}/claim`, {
+      method: 'POST',
+    });
     return;
   }
+  const uid = _uid;
+  const techName = _techName;
   try {
     await updateDoc(doc(db, 'installations', orderId), {
       status: 'en_progreso',
@@ -1005,11 +819,9 @@ export async function claimInstallationOrder(orderId: string, uid: string, techN
 
 export async function releaseInstallationOrder(orderId: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.orders = ddb.orders.map((o) =>
-      o.id === orderId ? { ...o, status: 'disponible', assignedTechId: '', assignedTechName: '' } : o
-    );
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/installations/${encodeURIComponent(orderId)}/release`, {
+      method: 'POST',
+    });
     return;
   }
   try {
@@ -1031,19 +843,10 @@ export async function completeInstallationOrder(
   completionNotes: string
 ): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.orders = ddb.orders.map((o) =>
-      o.id === orderId
-        ? {
-            ...o,
-            status: 'completada',
-            ontSerial: sanitizeStr(ontSerial, 64),
-            powerDbm: sanitizeStr(powerDbm, 24),
-            completionNotes: sanitizeStr(completionNotes, 300),
-          }
-        : o
-    );
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/installations/${encodeURIComponent(orderId)}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ ontSerial, powerDbm, completionNotes }),
+    });
     return;
   }
   try {
@@ -1061,9 +864,9 @@ export async function completeInstallationOrder(
 
 export async function deleteInstallationOrder(orderId: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.orders = ddb.orders.filter((o) => o.id !== orderId);
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/installations/${encodeURIComponent(orderId)}`, {
+      method: 'DELETE',
+    });
     return;
   }
   try {
@@ -1075,9 +878,7 @@ export async function deleteInstallationOrder(orderId: string): Promise<void> {
 
 export async function fetchIncomes(maxCount = 500): Promise<IncomeEntry[]> {
   if (demoModeActive) {
-    return [...loadDemoDb().incomes]
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, maxCount);
+    return apiRequest<IncomeEntry[]>(`/api/db/incomes?limit=${encodeURIComponent(String(maxCount))}`);
   }
   try {
     const q = query(collection(db, 'incomes'), orderBy('date', 'desc'), limit(maxCount));
@@ -1108,20 +909,10 @@ export async function createIncome(
   uid: string
 ): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.incomes.unshift({
-      id: demoUid('demo_inc'),
-      description: sanitizeStr(entry.description, 200),
-      category: entry.category,
-      amountUsd: Math.max(0, Number(entry.amountUsd.toFixed(2))),
-      amountBs: Math.max(0, Number(entry.amountBs.toFixed(2))),
-      bcvRate: Math.max(0.01, Number(entry.bcvRate)),
-      date: entry.date,
-      clientName: sanitizeStr(entry.clientName, 160),
-      method: sanitizeStr(entry.method, 40),
-      createdBy: uid,
+    await apiRequest('/api/db/incomes', {
+      method: 'POST',
+      body: JSON.stringify(entry),
     });
-    saveDemoDb(ddb);
     return;
   }
   try {
@@ -1144,9 +935,9 @@ export async function createIncome(
 
 export async function deleteIncome(id: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.incomes = ddb.incomes.filter((i) => i.id !== id);
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/incomes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
     return;
   }
   try {
@@ -1158,9 +949,7 @@ export async function deleteIncome(id: string): Promise<void> {
 
 export async function fetchExpenses(maxCount = 500): Promise<ExpenseEntry[]> {
   if (demoModeActive) {
-    return [...loadDemoDb().expenses]
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, maxCount);
+    return apiRequest<ExpenseEntry[]>(`/api/db/expenses?limit=${encodeURIComponent(String(maxCount))}`);
   }
   try {
     const q = query(collection(db, 'expenses'), orderBy('date', 'desc'), limit(maxCount));
@@ -1191,21 +980,10 @@ export async function createExpense(
   uid: string
 ): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.expenses.unshift({
-      id: demoUid('demo_exp'),
-      description: sanitizeStr(entry.description, 200),
-      category: entry.category,
-      amountUsd: Math.max(0, Number(entry.amountUsd.toFixed(2))),
-      amountBs: Math.max(0, Number(entry.amountBs.toFixed(2))),
-      bcvRate: Math.max(0.01, Number(entry.bcvRate)),
-      date: entry.date,
-      paymentMethod: sanitizeStr(entry.paymentMethod, 40),
-      vendor: sanitizeStr(entry.vendor, 120),
-      receiptRef: sanitizeStr(entry.receiptRef, 60),
-      createdBy: uid,
+    await apiRequest('/api/db/expenses', {
+      method: 'POST',
+      body: JSON.stringify(entry),
     });
-    saveDemoDb(ddb);
     return;
   }
   try {
@@ -1229,9 +1007,9 @@ export async function createExpense(
 
 export async function deleteExpense(id: string): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.expenses = ddb.expenses.filter((e) => e.id !== id);
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/expenses/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
     return;
   }
   try {
@@ -1242,7 +1020,9 @@ export async function deleteExpense(id: string): Promise<void> {
 }
 
 export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
-  if (demoModeActive) return [...loadDemoDb().users];
+  if (demoModeActive) {
+    return apiRequest<UserProfile[]>('/api/db/users');
+  }
   try {
     const snap = await getDocs(query(collection(db, 'users'), limit(100)));
     return snap.docs.map((d) => ({
@@ -1263,9 +1043,10 @@ export async function updateUserRoleAdmin(
   adminUid: string
 ): Promise<void> {
   if (demoModeActive) {
-    const ddb = loadDemoDb();
-    ddb.users = ddb.users.map((u) => (u.uid === targetUser.uid ? { ...u, role: newRole } : u));
-    saveDemoDb(ddb);
+    await apiRequest(`/api/db/users/${encodeURIComponent(targetUser.uid)}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role: newRole }),
+    });
     return;
   }
   try {
@@ -1295,7 +1076,10 @@ export async function updateUserRoleAdmin(
  */
 export async function seedDemoDataset(uid: string, bcvRate: number): Promise<void> {
   if (demoModeActive) {
-    resetDemoDb();
+    await apiRequest('/api/db/seed-demo', {
+      method: 'POST',
+      body: JSON.stringify({ bcvRate }),
+    });
     return;
   }
   try {
@@ -1512,8 +1296,10 @@ export async function clearAllOrDemoData(options: {
   keepPlans: boolean;
 }): Promise<{ removedCount: number }> {
   if (demoModeActive) {
-    const res = clearDemoDatabase(options);
-    return { removedCount: res.removedCount };
+    return apiRequest<{ removedCount: number }>('/api/db/cleanup', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    });
   }
 
   const targetCollections = options.keepPlans
@@ -1548,4 +1334,43 @@ export async function clearAllOrDemoData(options: {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'cleanup');
   }
+}
+
+export function getLocalMigrationSummary(): {
+  realClients: number;
+  realPayments: number;
+  totalReal: number;
+} {
+  try {
+    const raw = localStorage.getItem('fibrapin_demo_data_v2');
+    if (!raw) return { realClients: 0, realPayments: 0, totalReal: 0 };
+    const ddb = loadDemoDb();
+    const realClients = ddb.clients.filter((c) => !isSeededRecordId(c.id)).length;
+    const realPayments = ddb.payments.filter((p) => !isSeededRecordId(p.id)).length;
+    const realOrders = ddb.orders.filter((o) => !isSeededRecordId(o.id)).length;
+    const realIncomes = ddb.incomes.filter((i) => !isSeededRecordId(i.id)).length;
+    const realExpenses = ddb.expenses.filter((e) => !isSeededRecordId(e.id)).length;
+    return {
+      realClients,
+      realPayments,
+      totalReal: realClients + realPayments + realOrders + realIncomes + realExpenses,
+    };
+  } catch {
+    return { realClients: 0, realPayments: 0, totalReal: 0 };
+  }
+}
+
+export async function migrateLocalDataToSqlite(): Promise<{ imported: number }> {
+  const ddb = loadDemoDb();
+  return apiRequest<{ imported: number }>('/api/db/clients/migrate-local', {
+    method: 'POST',
+    body: JSON.stringify({
+      clients: ddb.clients.filter((c) => !isSeededRecordId(c.id)),
+      payments: ddb.payments.filter((p) => !isSeededRecordId(p.id)),
+      orders: ddb.orders.filter((o) => !isSeededRecordId(o.id)),
+      incomes: ddb.incomes.filter((i) => !isSeededRecordId(i.id)),
+      expenses: ddb.expenses.filter((e) => !isSeededRecordId(e.id)),
+      plans: ddb.plans.filter((p) => !isSeededRecordId(p.id)),
+    }),
+  });
 }

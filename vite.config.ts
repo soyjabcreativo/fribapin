@@ -73,7 +73,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^\/api\/.*/i,
+              urlPattern: /^\/api\/(?:rates|geo\/.*)/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'fibrapin-api-cache',
