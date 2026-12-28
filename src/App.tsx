@@ -39,8 +39,15 @@ import {
   fetchPayments,
   fetchPlans,
   fetchSettings,
+  isDemoMode,
   seedDemoDataset,
+  setDemoMode,
 } from './lib/dataService';
+import {
+  DEMO_USERS,
+  getSavedDemoSession,
+  saveDemoSession,
+} from './lib/demoStore';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { ClientsView } from './components/ClientsView';
@@ -127,14 +134,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const savedDemo = getSavedDemoSession();
+    if (savedDemo) {
+      setDemoMode(true);
+      setUserProfile(savedDemo);
+      setAuthReady(true);
+      return;
+    }
     testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (getSavedDemoSession()) {
+        return;
+      }
       if (!fbUser || !fbUser.email) {
+        setDemoMode(false);
         setUserProfile(null);
         setAuthReady(true);
         return;
       }
       try {
+        setDemoMode(false);
         const profile = await ensureUserProfile(
           fbUser.uid,
           fbUser.email,
@@ -228,10 +247,30 @@ export default function App() {
     }
   };
 
+  const handleDemoLogin = (profile: UserProfile) => {
+    setDemoMode(true);
+    saveDemoSession(profile);
+    setPreviewTechMode(false);
+    setShowAdminAccessModal(false);
+    setActiveTab('resumen');
+    setUserProfile(profile);
+    notify(
+      profile.role === 'admin'
+        ? 'Sesión de prueba iniciada como demoadmin (Panel administrativo).'
+        : 'Sesión de prueba iniciada como demotec (Portal técnico).'
+    );
+  };
+
   const handleSignOut = async () => {
-    await signOut(auth);
+    if (isDemoMode()) {
+      saveDemoSession(null);
+      setDemoMode(false);
+    } else {
+      await signOut(auth);
+    }
     setUserProfile(null);
     setPreviewTechMode(false);
+    setShowAdminAccessModal(false);
   };
 
   if (!authReady) {
@@ -248,6 +287,7 @@ export default function App() {
         onSelectTarget={(target) => {
           intendedTargetRef.current = target;
         }}
+        onDemoLogin={handleDemoLogin}
       />
     );
   }
@@ -339,9 +379,19 @@ export default function App() {
                 acceso a clientes o finanzas.
               </p>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Para ingresar al panel administrativo, inicia sesión con la cuenta administradora (
-                <span className="font-mono">{BOOTSTRAP_ADMIN_EMAIL}</span>) o solicita que un
-                administrador cambie tu rol en Configuración.
+                {isDemoMode() ? (
+                  <>
+                    Estás en modo de prueba local. Cambia a la cuenta{' '}
+                    <span className="font-mono">demoadmin</span> para acceder a clientes, pagos BDV
+                    y finanzas.
+                  </>
+                ) : (
+                  <>
+                    Para ingresar al panel administrativo, inicia sesión con la cuenta administradora (
+                    <span className="font-mono">{BOOTSTRAP_ADMIN_EMAIL}</span>) o solicita que un
+                    administrador cambie tu rol en Configuración.
+                  </>
+                )}
               </p>
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
@@ -351,21 +401,31 @@ export default function App() {
                 >
                   Permanecer aquí
                 </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    intendedTargetRef.current = 'admin';
-                    setShowAdminAccessModal(false);
-                    try {
-                      await signInWithPopup(auth, googleProvider);
-                    } catch {
-                      notify('No se pudo cambiar de cuenta.', 'err');
-                    }
-                  }}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg cursor-pointer whitespace-nowrap"
-                >
-                  Cambiar a cuenta admin
-                </button>
+                {isDemoMode() ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDemoLogin(DEMO_USERS.demoadmin.profile)}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Entrar como demoadmin
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      intendedTargetRef.current = 'admin';
+                      setShowAdminAccessModal(false);
+                      try {
+                        await signInWithPopup(auth, googleProvider);
+                      } catch {
+                        notify('No se pudo cambiar de cuenta.', 'err');
+                      }
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Cambiar a cuenta admin
+                  </button>
+                )}
               </div>
             </div>
           </div>

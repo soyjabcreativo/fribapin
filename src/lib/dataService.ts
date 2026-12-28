@@ -32,6 +32,23 @@ import {
 } from './firebase';
 import { addOneMonth, currentMonthLabel, sanitizeStr, todayIso } from './format';
 import type { ParsedClientImportRow } from './excel';
+import {
+  demoUid,
+  extendClientCutoffDemo,
+  loadDemoDb,
+  resetDemoDb,
+  saveDemoDb,
+} from './demoStore';
+
+let demoModeActive = false;
+
+export function setDemoMode(active: boolean): void {
+  demoModeActive = active;
+}
+
+export function isDemoMode(): boolean {
+  return demoModeActive;
+}
 
 export const DEFAULT_SETTINGS: CompanySettings = {
   companyName: 'Fibrapin',
@@ -98,6 +115,7 @@ export async function ensureUserProfile(
 }
 
 export async function fetchSettings(): Promise<CompanySettings> {
+  if (demoModeActive) return { ...loadDemoDb().settings };
   try {
     const snap = await getDoc(doc(db, 'settings', 'general'));
     if (!snap.exists()) return DEFAULT_SETTINGS;
@@ -118,6 +136,12 @@ export async function fetchSettings(): Promise<CompanySettings> {
 }
 
 export async function saveSettings(settings: CompanySettings): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.settings = { ...settings };
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await setDoc(doc(db, 'settings', 'general'), {
       companyName: sanitizeStr(settings.companyName, 80) || 'Fibrapin',
@@ -136,6 +160,12 @@ export async function saveSettings(settings: CompanySettings): Promise<void> {
 }
 
 export async function fetchPlans(activeOnly = false): Promise<InternetPlan[]> {
+  if (demoModeActive) {
+    const plans = loadDemoDb().plans;
+    return (activeOnly ? plans.filter((p) => p.active) : [...plans]).sort(
+      (a, b) => a.speedMbps - b.speedMbps
+    );
+  }
   try {
     const q = activeOnly
       ? query(collection(db, 'plans'), where('active', '==', true), limit(50))
@@ -157,6 +187,16 @@ export async function fetchPlans(activeOnly = false): Promise<InternetPlan[]> {
 }
 
 export async function savePlan(plan: Omit<InternetPlan, 'id'>, existingId?: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    if (existingId) {
+      ddb.plans = ddb.plans.map((p) => (p.id === existingId ? { ...plan, id: existingId } : p));
+    } else {
+      ddb.plans.push({ ...plan, id: demoUid('demo_plan') });
+    }
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     if (existingId) {
       await updateDoc(doc(db, 'plans', existingId), {
@@ -182,6 +222,11 @@ export async function savePlan(plan: Omit<InternetPlan, 'id'>, existingId?: stri
 }
 
 export async function fetchClients(maxCount = 2000): Promise<ClientRecord[]> {
+  if (demoModeActive) {
+    return [...loadDemoDb().clients]
+      .sort((a, b) => a.cutoffDate.localeCompare(b.cutoffDate))
+      .slice(0, maxCount);
+  }
   try {
     const q = query(collection(db, 'clients'), orderBy('cutoffDate', 'asc'), limit(maxCount));
     const snap = await getDocs(q);
@@ -216,6 +261,35 @@ export async function saveClient(
   uid: string,
   existingId?: string
 ): Promise<string> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    const id = existingId || demoUid('demo_cli');
+    const clean: ClientRecord = {
+      id,
+      firstName: sanitizeStr(payload.firstName, 80),
+      lastName: sanitizeStr(payload.lastName, 80),
+      cedula: sanitizeStr(payload.cedula, 24).toUpperCase(),
+      address: sanitizeStr(payload.address, 240),
+      zone: sanitizeStr(payload.zone, 100),
+      phone: sanitizeStr(payload.phone, 32),
+      email: sanitizeStr(payload.email, 140),
+      planName: sanitizeStr(payload.planName, 80),
+      planSpeedMbps: Math.max(0, Number(payload.planSpeedMbps) || 0),
+      monthlyFeeUsd: Math.max(0, Number(payload.monthlyFeeUsd) || 0),
+      installationDate: payload.installationDate,
+      cutoffDate: payload.cutoffDate,
+      status: payload.status,
+      lastPaymentDate: sanitizeStr(payload.lastPaymentDate, 20),
+      createdBy: uid,
+    };
+    if (existingId) {
+      ddb.clients = ddb.clients.map((c) => (c.id === existingId ? clean : c));
+    } else {
+      ddb.clients.unshift(clean);
+    }
+    saveDemoDb(ddb);
+    return id;
+  }
   try {
     const clean = {
       firstName: sanitizeStr(payload.firstName, 80),
@@ -253,6 +327,12 @@ export async function saveClient(
 }
 
 export async function removeClient(clientId: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.clients = ddb.clients.filter((c) => c.id !== clientId);
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await deleteDoc(doc(db, 'clients', clientId));
   } catch (error) {
@@ -265,6 +345,32 @@ export async function batchImportClients(
   uid: string,
   onProgress?: (done: number, total: number) => void
 ): Promise<number> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    rows.forEach((row) => {
+      ddb.clients.push({
+        id: demoUid('demo_cli'),
+        firstName: sanitizeStr(row.firstName, 80),
+        lastName: sanitizeStr(row.lastName, 80),
+        cedula: sanitizeStr(row.cedula, 24).toUpperCase(),
+        address: sanitizeStr(row.address, 240),
+        zone: sanitizeStr(row.zone, 100),
+        phone: sanitizeStr(row.phone, 32),
+        email: sanitizeStr(row.email, 140),
+        planName: sanitizeStr(row.planName, 80),
+        planSpeedMbps: Math.max(0, Number(row.planSpeedMbps) || 0),
+        monthlyFeeUsd: Math.max(0, Number(row.monthlyFeeUsd) || 0),
+        installationDate: row.installationDate,
+        cutoffDate: row.cutoffDate,
+        status: row.status,
+        lastPaymentDate: '',
+        createdBy: uid,
+      });
+    });
+    saveDemoDb(ddb);
+    onProgress?.(rows.length, rows.length);
+    return rows.length;
+  }
   const CHUNK_SIZE = 350;
   let imported = 0;
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
@@ -304,6 +410,11 @@ export async function batchImportClients(
 }
 
 export async function fetchPayments(maxCount = 300): Promise<PaymentRecord[]> {
+  if (demoModeActive) {
+    return [...loadDemoDb().payments]
+      .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
+      .slice(0, maxCount);
+  }
   try {
     const q = query(collection(db, 'payments'), orderBy('paymentDate', 'desc'), limit(maxCount));
     const snap = await getDocs(q);
@@ -355,6 +466,56 @@ export async function recordConfirmedPaymentAtomic(params: {
   notes: string;
   uid: string;
 }): Promise<string> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    const paymentId = demoUid('demo_pay');
+    const clientName = `${params.client.firstName} ${params.client.lastName}`;
+    ddb.payments.unshift({
+      id: paymentId,
+      clientId: params.client.id,
+      clientName: sanitizeStr(clientName, 160),
+      cedula: sanitizeStr(params.client.cedula, 24),
+      reference: sanitizeStr(params.reference, 40),
+      originBank: sanitizeStr(params.originBank, 80),
+      payerPhone: sanitizeStr(params.payerPhone, 32),
+      payerCedula: sanitizeStr(params.payerCedula, 24),
+      amountBs: Math.max(0, Number(params.amountBs.toFixed(2))),
+      amountUsd: Math.max(0, Number(params.amountUsd.toFixed(2))),
+      bcvRate: Math.max(0.01, Number(params.bcvRate)),
+      paymentDate: params.paymentDate,
+      monthCovered: sanitizeStr(params.monthCovered, 40),
+      method: params.method,
+      status: params.status,
+      bdvResponseCode: sanitizeStr(params.bdvResponseCode, 20),
+      bdvConciliationId: sanitizeStr(params.bdvConciliationId, 80),
+      bdvMode: 'demo',
+      notes: sanitizeStr(params.notes, 240),
+      createdBy: params.uid,
+    });
+    if (params.status === 'confirmado') {
+      const newCutoff = extendClientCutoffDemo(params.client, params.paymentDate);
+      ddb.clients = ddb.clients.map((c) =>
+        c.id === params.client.id
+          ? { ...c, cutoffDate: newCutoff, status: 'activo', lastPaymentDate: params.paymentDate }
+          : c
+      );
+      ddb.incomes.unshift({
+        id: demoUid('demo_inc'),
+        description: sanitizeStr(`Mensualidad ${params.monthCovered} — ${clientName}`, 200),
+        category: 'mensualidad',
+        amountUsd: Math.max(0, Number(params.amountUsd.toFixed(2))),
+        amountBs: Math.max(0, Number(params.amountBs.toFixed(2))),
+        bcvRate: Math.max(0.01, Number(params.bcvRate)),
+        date: params.paymentDate,
+        paymentId,
+        clientName: sanitizeStr(clientName, 160),
+        method: sanitizeStr(params.method, 40),
+        createdBy: params.uid,
+      });
+    }
+    saveDemoDb(ddb);
+    return paymentId;
+  }
   try {
     const batch = writeBatch(db);
     const paymentRef = doc(collection(db, 'payments'));
@@ -419,6 +580,11 @@ export async function recordConfirmedPaymentAtomic(params: {
 }
 
 export async function fetchInstallationsAdmin(maxCount = 200): Promise<InstallationOrder[]> {
+  if (demoModeActive) {
+    return [...loadDemoDb().orders]
+      .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate))
+      .slice(0, maxCount);
+  }
   try {
     const q = query(collection(db, 'installations'), orderBy('scheduledDate', 'desc'), limit(maxCount));
     const snap = await getDocs(q);
@@ -429,6 +595,11 @@ export async function fetchInstallationsAdmin(maxCount = 200): Promise<Installat
 }
 
 export async function fetchInstallationsForTechnician(uid: string): Promise<InstallationOrder[]> {
+  if (demoModeActive) {
+    return loadDemoDb()
+      .orders.filter((o) => o.status === 'disponible' || o.assignedTechId === uid)
+      .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate));
+  }
   try {
     // Two scoped queries to satisfy strict Firestore list rules without blanket reads
     const availQ = query(
@@ -478,6 +649,31 @@ export async function createInstallationOrder(
   order: Omit<InstallationOrder, 'id' | 'createdBy' | 'assignedTechId' | 'assignedTechName' | 'status'>,
   uid: string
 ): Promise<string> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    const id = demoUid('demo_ord');
+    ddb.orders.unshift({
+      id,
+      clientName: sanitizeStr(order.clientName, 160),
+      cedula: sanitizeStr(order.cedula, 24).toUpperCase(),
+      phone: sanitizeStr(order.phone, 32),
+      address: sanitizeStr(order.address, 240),
+      zone: sanitizeStr(order.zone, 100),
+      planName: sanitizeStr(order.planName, 80),
+      planSpeedMbps: Math.max(0, Number(order.planSpeedMbps) || 0),
+      scheduledDate: order.scheduledDate,
+      status: 'disponible',
+      assignedTechId: '',
+      assignedTechName: '',
+      notes: sanitizeStr(order.notes, 300),
+      ontSerial: '',
+      powerDbm: '',
+      completionNotes: '',
+      createdBy: uid,
+    });
+    saveDemoDb(ddb);
+    return id;
+  }
   try {
     const ref = await addDoc(collection(db, 'installations'), {
       clientName: sanitizeStr(order.clientName, 160),
@@ -506,6 +702,16 @@ export async function createInstallationOrder(
 }
 
 export async function claimInstallationOrder(orderId: string, uid: string, techName: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.orders = ddb.orders.map((o) =>
+      o.id === orderId
+        ? { ...o, status: 'en_progreso', assignedTechId: uid, assignedTechName: sanitizeStr(techName, 120) }
+        : o
+    );
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await updateDoc(doc(db, 'installations', orderId), {
       status: 'en_progreso',
@@ -519,6 +725,14 @@ export async function claimInstallationOrder(orderId: string, uid: string, techN
 }
 
 export async function releaseInstallationOrder(orderId: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.orders = ddb.orders.map((o) =>
+      o.id === orderId ? { ...o, status: 'disponible', assignedTechId: '', assignedTechName: '' } : o
+    );
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await updateDoc(doc(db, 'installations', orderId), {
       status: 'disponible',
@@ -537,6 +751,22 @@ export async function completeInstallationOrder(
   powerDbm: string,
   completionNotes: string
 ): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.orders = ddb.orders.map((o) =>
+      o.id === orderId
+        ? {
+            ...o,
+            status: 'completada',
+            ontSerial: sanitizeStr(ontSerial, 64),
+            powerDbm: sanitizeStr(powerDbm, 24),
+            completionNotes: sanitizeStr(completionNotes, 300),
+          }
+        : o
+    );
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await updateDoc(doc(db, 'installations', orderId), {
       status: 'completada',
@@ -551,6 +781,12 @@ export async function completeInstallationOrder(
 }
 
 export async function deleteInstallationOrder(orderId: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.orders = ddb.orders.filter((o) => o.id !== orderId);
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await deleteDoc(doc(db, 'installations', orderId));
   } catch (error) {
@@ -559,6 +795,11 @@ export async function deleteInstallationOrder(orderId: string): Promise<void> {
 }
 
 export async function fetchIncomes(maxCount = 500): Promise<IncomeEntry[]> {
+  if (demoModeActive) {
+    return [...loadDemoDb().incomes]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, maxCount);
+  }
   try {
     const q = query(collection(db, 'incomes'), orderBy('date', 'desc'), limit(maxCount));
     const snap = await getDocs(q);
@@ -587,6 +828,23 @@ export async function createIncome(
   entry: Omit<IncomeEntry, 'id' | 'createdBy'>,
   uid: string
 ): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.incomes.unshift({
+      id: demoUid('demo_inc'),
+      description: sanitizeStr(entry.description, 200),
+      category: entry.category,
+      amountUsd: Math.max(0, Number(entry.amountUsd.toFixed(2))),
+      amountBs: Math.max(0, Number(entry.amountBs.toFixed(2))),
+      bcvRate: Math.max(0.01, Number(entry.bcvRate)),
+      date: entry.date,
+      clientName: sanitizeStr(entry.clientName, 160),
+      method: sanitizeStr(entry.method, 40),
+      createdBy: uid,
+    });
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await addDoc(collection(db, 'incomes'), {
       description: sanitizeStr(entry.description, 200),
@@ -606,6 +864,12 @@ export async function createIncome(
 }
 
 export async function deleteIncome(id: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.incomes = ddb.incomes.filter((i) => i.id !== id);
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await deleteDoc(doc(db, 'incomes', id));
   } catch (error) {
@@ -614,6 +878,11 @@ export async function deleteIncome(id: string): Promise<void> {
 }
 
 export async function fetchExpenses(maxCount = 500): Promise<ExpenseEntry[]> {
+  if (demoModeActive) {
+    return [...loadDemoDb().expenses]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, maxCount);
+  }
   try {
     const q = query(collection(db, 'expenses'), orderBy('date', 'desc'), limit(maxCount));
     const snap = await getDocs(q);
@@ -642,6 +911,24 @@ export async function createExpense(
   entry: Omit<ExpenseEntry, 'id' | 'createdBy'>,
   uid: string
 ): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.expenses.unshift({
+      id: demoUid('demo_exp'),
+      description: sanitizeStr(entry.description, 200),
+      category: entry.category,
+      amountUsd: Math.max(0, Number(entry.amountUsd.toFixed(2))),
+      amountBs: Math.max(0, Number(entry.amountBs.toFixed(2))),
+      bcvRate: Math.max(0.01, Number(entry.bcvRate)),
+      date: entry.date,
+      paymentMethod: sanitizeStr(entry.paymentMethod, 40),
+      vendor: sanitizeStr(entry.vendor, 120),
+      receiptRef: sanitizeStr(entry.receiptRef, 60),
+      createdBy: uid,
+    });
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await addDoc(collection(db, 'expenses'), {
       description: sanitizeStr(entry.description, 200),
@@ -662,6 +949,12 @@ export async function createExpense(
 }
 
 export async function deleteExpense(id: string): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.expenses = ddb.expenses.filter((e) => e.id !== id);
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     await deleteDoc(doc(db, 'expenses', id));
   } catch (error) {
@@ -670,6 +963,7 @@ export async function deleteExpense(id: string): Promise<void> {
 }
 
 export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
+  if (demoModeActive) return [...loadDemoDb().users];
   try {
     const snap = await getDocs(query(collection(db, 'users'), limit(100)));
     return snap.docs.map((d) => ({
@@ -689,6 +983,12 @@ export async function updateUserRoleAdmin(
   newRole: 'admin' | 'tecnico',
   adminUid: string
 ): Promise<void> {
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    ddb.users = ddb.users.map((u) => (u.uid === targetUser.uid ? { ...u, role: newRole } : u));
+    saveDemoDb(ddb);
+    return;
+  }
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', targetUser.uid), {
@@ -715,6 +1015,10 @@ export async function updateUserRoleAdmin(
  * with <= 10 clients per quota efficiency rules.
  */
 export async function seedDemoDataset(uid: string, bcvRate: number): Promise<void> {
+  if (demoModeActive) {
+    resetDemoDb();
+    return;
+  }
   try {
     const sentinelRef = doc(db, 'meta', 'demo_seed');
     const sentinelSnap = await getDoc(sentinelRef);

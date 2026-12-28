@@ -1,36 +1,62 @@
 import { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import { ArrowRight, ShieldCheck, Wrench, BarChart3 } from 'lucide-react';
+import { ArrowRight, ShieldCheck, Wrench } from 'lucide-react';
+import type { UserProfile } from '../types';
 import { auth, googleProvider } from '../lib/firebase';
+import { authenticateDemoUser } from '../lib/demoStore';
 
 const LOGIN_FIBER_IMG = '/src/assets/images/fibrapin_login_fiber_1798469237946.jpg';
 
 interface LoginScreenProps {
   onSelectTarget?: (target: 'admin' | 'tecnico') => void;
+  onDemoLogin: (profile: UserProfile) => void;
 }
 
-export function LoginScreen({ onSelectTarget }: LoginScreenProps) {
-  const [loadingTarget, setLoadingTarget] = useState<'admin' | 'tecnico' | null>(null);
+export function LoginScreen({ onSelectTarget, onDemoLogin }: LoginScreenProps) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [imgFailed, setImgFailed] = useState(false);
 
-  const handleGoogleLogin = async (target: 'admin' | 'tecnico') => {
+  const handleDemoSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg('');
-    setLoadingTarget(target);
-    onSelectTarget?.(target);
+    const matched = authenticateDemoUser(username, password);
+    if (!matched) {
+      setErrorMsg('Usuario o contraseña incorrectos. Prueba con demoadmin / demoadmin o demotec / demotec.');
+      return;
+    }
+    onDemoLogin(matched);
+  };
+
+  const handleQuickDemo = (user: 'demoadmin' | 'demotec') => {
+    setErrorMsg('');
+    setUsername(user);
+    setPassword(user);
+    const matched = authenticateDemoUser(user, user);
+    if (matched) {
+      onDemoLogin(matched);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setErrorMsg('');
+    setGoogleLoading(true);
+    onSelectTarget?.('admin');
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('popup-closed-by-user')) {
-        setErrorMsg('Inicio de sesión cancelado.');
+        setErrorMsg('Inicio de sesión con Google cancelado.');
       } else if (msg.includes('popup-blocked')) {
         setErrorMsg('El navegador bloqueó la ventana de acceso. Permite ventanas emergentes e intenta de nuevo.');
       } else {
         setErrorMsg('No se pudo iniciar sesión con Google. Intenta nuevamente.');
       }
     } finally {
-      setLoadingTarget(null);
+      setGoogleLoading(false);
     }
   };
 
@@ -68,65 +94,45 @@ export function LoginScreen({ onSelectTarget }: LoginScreenProps) {
           </span>
         </div>
 
-        <div className="my-12 lg:my-0 max-w-md space-y-8">
-          <div className="space-y-4">
+        <div className="my-10 lg:my-0 max-w-md space-y-6">
+          <div className="space-y-3">
             <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-[1.12] [text-wrap:balance]">
               Control operativo para tu red de fibra óptica
             </h1>
-            <p className="text-[15px] text-slate-600 leading-relaxed">
-              Administra más de 1.000 suscriptores, concilia pagos con el simulador de API del Banco
-              de Venezuela, coordina cuadrillas técnicas y controla tus ingresos y egresos desde un
-              solo lugar.
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Ingresa con las cuentas de prueba para explorar el panel administrativo o el portal
+              técnico de inmediato.
             </p>
           </div>
 
-          <div className="space-y-3 border-t border-slate-200 pt-6">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="w-4 h-4 text-[#0B4F9C] mt-0.5 shrink-0" />
-              <p className="text-sm text-slate-700">
-                Padrón de clientes con importación masiva desde Excel y verificación automática BDV (demo).
-              </p>
-            </div>
-            <div className="flex items-start gap-3">
-              <Wrench className="w-4 h-4 text-[#0B4F9C] mt-0.5 shrink-0" />
-              <p className="text-sm text-slate-700">
-                Portal independiente para técnicos sin acceso a datos administrativos ni financieros.
-              </p>
-            </div>
-            <div className="flex items-start gap-3">
-              <BarChart3 className="w-4 h-4 text-[#0B4F9C] mt-0.5 shrink-0" />
-              <p className="text-sm text-slate-700">
-                Gráficos de ingresos y egresos con exportación directa en PDF y Excel (.xls / .xlsx).
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-3 pt-2">
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-              <button
-                type="button"
-                onClick={() => handleGoogleLogin('admin')}
-                disabled={loadingTarget !== null}
-                className="inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>
-                  {loadingTarget === 'admin' ? 'Conectando...' : 'Panel administrativo'}
-                </span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleGoogleLogin('tecnico')}
-                disabled={loadingTarget !== null}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Wrench className="w-4 h-4 shrink-0" />
-                <span>
-                  {loadingTarget === 'tecnico' ? 'Conectando...' : 'Panel de técnicos'}
-                </span>
-              </button>
+          {/* Demo Login Form */}
+          <form
+            onSubmit={handleDemoSubmit}
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1 text-xs font-medium text-slate-700">
+                Usuario
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="demoadmin o demotec"
+                  autoComplete="username"
+                  className="w-full px-3 py-2 text-sm font-mono font-normal border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B4F9C]/20 focus:border-[#0B4F9C]"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-slate-700">
+                Contraseña
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  className="w-full px-3 py-2 text-sm font-mono font-normal border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B4F9C]/20 focus:border-[#0B4F9C]"
+                />
+              </label>
             </div>
 
             {errorMsg && (
@@ -135,10 +141,54 @@ export function LoginScreen({ onSelectTarget }: LoginScreenProps) {
               </p>
             )}
 
-            <p className="text-xs text-slate-500 leading-relaxed">
-              Inicia sesión con Google. Solo las cuentas autorizadas pueden ingresar al panel
-              administrativo; los trabajadores ingresan al portal de órdenes.
-            </p>
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg transition-colors cursor-pointer"
+            >
+              <span>Iniciar sesión</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <p className="text-[11px] font-medium text-slate-500">
+                Acceso rápido de prueba (usuario y clave idénticos):
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleQuickDemo('demoadmin')}
+                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0B4F9C] bg-[#0B4F9C]/5 hover:bg-[#0B4F9C]/10 border border-[#0B4F9C]/20 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>demoadmin</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickDemo('demotec')}
+                  className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Wrench className="w-3.5 h-3.5 shrink-0" />
+                  <span>demotec</span>
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
+                Los usuarios de prueba guardan cambios localmente en este navegador sin alterar la
+                base de datos real en la nube.
+              </p>
+            </div>
+          </form>
+
+          {/* Production Google Sign-In option */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <span className="text-xs text-slate-500">¿Acceso a tu cuenta real en la nube?</span>
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={googleLoading}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>{googleLoading ? 'Conectando...' : 'Ingresar con Google'}</span>
+            </button>
           </div>
         </div>
 
