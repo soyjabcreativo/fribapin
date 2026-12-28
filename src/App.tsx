@@ -43,6 +43,7 @@ import {
   isDemoMode,
   seedDemoDataset,
   setDemoMode,
+  subscribeWorkspaceData,
 } from './lib/dataService';
 import {
   DEMO_USERS,
@@ -245,10 +246,47 @@ export default function App() {
   }, [notify]);
 
   useEffect(() => {
-    if (authReady && userProfile) {
-      void loadWorkspaceData(userProfile);
-    }
-  }, [authReady, userProfile, loadWorkspaceData]);
+    if (!authReady || !userProfile) return;
+
+    setLoadingData(true);
+    let snapshotErrorShown = false;
+
+    const unsubscribe = subscribeWorkspaceData(userProfile, {
+      onSettings: setSettings,
+      onPlans: setPlans,
+      onClients: setClients,
+      onPayments: setPayments,
+      onOrders: setOrders,
+      onIncomes: setIncomes,
+      onExpenses: setExpenses,
+      onUsers: setUsersList,
+      onFirstSynced: () => {
+        setLoadingData(false);
+      },
+      onError: () => {
+        setLoadingData(false);
+        if (!snapshotErrorShown) {
+          snapshotErrorShown = true;
+          notify('Error sincronizando cambios en tiempo real desde la nube.', 'err');
+        }
+      },
+    });
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void loadLiveRates(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('online', handleResumeSync);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('online', handleResumeSync);
+    };
+  }, [authReady, userProfile?.uid, userProfile?.role, notify, loadLiveRates]);
 
   const handleReload = useCallback(async () => {
     if (userProfile) {
@@ -292,6 +330,12 @@ export default function App() {
       await signOut(auth);
     }
     setUserProfile(null);
+    setClients([]);
+    setPayments([]);
+    setOrders([]);
+    setIncomes([]);
+    setExpenses([]);
+    setUsersList([]);
     setPreviewTechMode(false);
     setShowAdminAccessModal(false);
   };

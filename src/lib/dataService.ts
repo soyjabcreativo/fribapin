@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -13,6 +14,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import type {
   ClientRecord,
@@ -27,15 +29,19 @@ import type {
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   OperationType,
+  buildFirestoreErrorInfo,
   db,
   handleFirestoreError,
 } from './firebase';
 import { addOneMonth, computeClientStatus, currentMonthLabel, sanitizeStr, todayIso } from './format';
 import type { LegacyCsvImportResult, ParsedClientImportRow } from './excel';
 import {
+  DEMO_DB_STORAGE_KEY,
+  DEMO_DB_UPDATED_EVENT,
   clearDemoDatabase,
   demoUid,
   extendClientCutoffDemo,
+  invalidateDemoMemoryCache,
   isSeededRecordId,
   loadDemoDb,
   resetDemoDb,
@@ -1245,13 +1251,7 @@ export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
   if (demoModeActive) return [...loadDemoDb().users];
   try {
     const snap = await getDocs(query(collection(db, 'users'), limit(100)));
-    return snap.docs.map((d) => ({
-      uid: d.id,
-      displayName: String(d.data().displayName || ''),
-      email: String(d.data().email || ''),
-      role: (d.data().role as UserProfile['role']) || 'tecnico',
-      zone: String(d.data().zone || ''),
-    }));
+    return snap.docs.map(mapUserDoc);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'users');
   }
@@ -1287,6 +1287,376 @@ export async function updateUserRoleAdmin(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${targetUser.uid}`);
   }
+}
+
+function mapSettingsData(d: Record<string, unknown>): CompanySettings {
+  return {
+    companyName: String(d.companyName || DEFAULT_SETTINGS.companyName),
+    rif: String(d.rif || DEFAULT_SETTINGS.rif),
+    bcvRate: Number(d.bcvRate) || DEFAULT_SETTINGS.bcvRate,
+    billingDayGrace: Number(d.billingDayGrace) ?? DEFAULT_SETTINGS.billingDayGrace,
+    bdvDemoMode: typeof d.bdvDemoMode === 'boolean' ? d.bdvDemoMode : true,
+    bdvMerchantCode: String(d.bdvMerchantCode || DEFAULT_SETTINGS.bdvMerchantCode),
+    bdvPhone: String(d.bdvPhone || DEFAULT_SETTINGS.bdvPhone),
+    bdvAccountMasked: String(d.bdvAccountMasked || DEFAULT_SETTINGS.bdvAccountMasked),
+  };
+}
+
+function mapPlanDoc(d: { id: string; data: () => Record<string, unknown> }): InternetPlan {
+  const data = d.data();
+  return {
+    id: d.id,
+    name: String(data.name || ''),
+    speedMbps: Number(data.speedMbps) || 0,
+    monthlyFeeUsd: Number(data.monthlyFeeUsd) || 0,
+    description: String(data.description || ''),
+    active: Boolean(data.active),
+  };
+}
+
+function mapClientDoc(d: { id: string; data: () => Record<string, unknown> }): ClientRecord {
+  const data = d.data();
+  const cutoffDate = String(data.cutoffDate || todayIso());
+  const rawStatus = (data.status as ClientRecord['status']) || 'activo';
+  return {
+    id: d.id,
+    firstName: String(data.firstName || ''),
+    lastName: String(data.lastName || ''),
+    cedula: String(data.cedula || ''),
+    address: String(data.address || ''),
+    state: String(data.state || 'Delta Amacuro'),
+    municipality: String(data.municipality || ''),
+    city: String(data.city || ''),
+    parish: String(data.parish || ''),
+    sector: String(data.sector || ''),
+    zone: String(data.zone || ''),
+    phone: String(data.phone || ''),
+    email: String(data.email || ''),
+    planName: String(data.planName || ''),
+    planSpeedMbps: Number(data.planSpeedMbps) || 0,
+    monthlyFeeUsd: Number(data.monthlyFeeUsd) || 0,
+    installationDate: String(data.installationDate || todayIso()),
+    cutoffDate,
+    status: computeClientStatus(cutoffDate, rawStatus),
+    lastPaymentDate: String(data.lastPaymentDate || ''),
+    createdBy: String(data.createdBy || ''),
+  };
+}
+
+function mapPaymentDoc(d: { id: string; data: () => Record<string, unknown> }): PaymentRecord {
+  const data = d.data();
+  return {
+    id: d.id,
+    clientId: String(data.clientId || ''),
+    clientName: String(data.clientName || ''),
+    cedula: String(data.cedula || ''),
+    reference: String(data.reference || ''),
+    originBank: String(data.originBank || ''),
+    payerPhone: String(data.payerPhone || ''),
+    payerCedula: String(data.payerCedula || ''),
+    amountBs: Number(data.amountBs) || 0,
+    amountUsd: Number(data.amountUsd) || 0,
+    bcvRate: Number(data.bcvRate) || 1,
+    paymentDate: String(data.paymentDate || todayIso()),
+    monthCovered: String(data.monthCovered || ''),
+    method: data.method as PaymentRecord['method'],
+    status: data.status as PaymentRecord['status'],
+    bdvResponseCode: String(data.bdvResponseCode || ''),
+    bdvConciliationId: String(data.bdvConciliationId || ''),
+    bdvMode: (data.bdvMode as 'demo' | 'produccion') || 'demo',
+    notes: String(data.notes || ''),
+    createdBy: String(data.createdBy || ''),
+  };
+}
+
+function mapIncomeDoc(d: { id: string; data: () => Record<string, unknown> }): IncomeEntry {
+  const data = d.data();
+  return {
+    id: d.id,
+    description: String(data.description || ''),
+    category: (data.category as IncomeEntry['category']) || 'otros',
+    amountUsd: Number(data.amountUsd) || 0,
+    amountBs: Number(data.amountBs) || 0,
+    bcvRate: Number(data.bcvRate) || 1,
+    date: String(data.date || todayIso()),
+    paymentId: String(data.paymentId || ''),
+    clientName: String(data.clientName || ''),
+    method: String(data.method || ''),
+    createdBy: String(data.createdBy || ''),
+  };
+}
+
+function mapExpenseDoc(d: { id: string; data: () => Record<string, unknown> }): ExpenseEntry {
+  const data = d.data();
+  return {
+    id: d.id,
+    description: String(data.description || ''),
+    category: (data.category as ExpenseEntry['category']) || 'otros',
+    amountUsd: Number(data.amountUsd) || 0,
+    amountBs: Number(data.amountBs) || 0,
+    bcvRate: Number(data.bcvRate) || 1,
+    date: String(data.date || todayIso()),
+    paymentMethod: String(data.paymentMethod || ''),
+    vendor: String(data.vendor || ''),
+    receiptRef: String(data.receiptRef || ''),
+    createdBy: String(data.createdBy || ''),
+  };
+}
+
+function mapUserDoc(d: { id: string; data: () => Record<string, unknown> }): UserProfile {
+  const data = d.data();
+  return {
+    uid: d.id,
+    displayName: String(data.displayName || ''),
+    email: String(data.email || ''),
+    role: (data.role as UserProfile['role']) || 'tecnico',
+    zone: String(data.zone || ''),
+  };
+}
+
+export interface WorkspaceSubscriptionCallbacks {
+  onSettings: (settings: CompanySettings) => void;
+  onPlans: (plans: InternetPlan[]) => void;
+  onClients: (clients: ClientRecord[]) => void;
+  onPayments: (payments: PaymentRecord[]) => void;
+  onOrders: (orders: InstallationOrder[]) => void;
+  onIncomes: (incomes: IncomeEntry[]) => void;
+  onExpenses: (expenses: ExpenseEntry[]) => void;
+  onUsers: (users: UserProfile[]) => void;
+  onFirstSynced?: () => void;
+  onError?: (error: Error, path: string) => void;
+}
+
+export function subscribeWorkspaceData(
+  profile: UserProfile,
+  callbacks: WorkspaceSubscriptionCallbacks
+): Unsubscribe {
+  if (demoModeActive) {
+    const emitDemo = () => {
+      const ddb = loadDemoDb();
+      if (profile.role === 'admin') {
+        callbacks.onSettings({ ...ddb.settings });
+        callbacks.onPlans([...ddb.plans].sort((a, b) => a.speedMbps - b.speedMbps));
+        callbacks.onClients(
+          ddb.clients
+            .map((c) => ({ ...c, status: computeClientStatus(c.cutoffDate, c.status) }))
+            .sort((a, b) => a.cutoffDate.localeCompare(b.cutoffDate))
+        );
+        callbacks.onPayments([...ddb.payments].sort((a, b) => b.paymentDate.localeCompare(a.paymentDate)));
+        callbacks.onOrders([...ddb.orders].sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate)));
+        callbacks.onIncomes([...ddb.incomes].sort((a, b) => b.date.localeCompare(a.date)));
+        callbacks.onExpenses([...ddb.expenses].sort((a, b) => b.date.localeCompare(a.date)));
+        callbacks.onUsers([...ddb.users]);
+      } else {
+        callbacks.onPlans(
+          ddb.plans.filter((p) => p.active).sort((a, b) => a.speedMbps - b.speedMbps)
+        );
+        callbacks.onOrders(
+          ddb.orders
+            .filter((o) => o.status === 'disponible' || o.assignedTechId === profile.uid)
+            .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate))
+        );
+        callbacks.onClients([]);
+        callbacks.onPayments([]);
+        callbacks.onIncomes([]);
+        callbacks.onExpenses([]);
+      }
+      callbacks.onFirstSynced?.();
+    };
+
+    emitDemo();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === DEMO_DB_STORAGE_KEY) {
+        invalidateDemoMemoryCache();
+        emitDemo();
+      }
+    };
+    const onLocalUpdate = () => emitDemo();
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', onStorage);
+      window.addEventListener(DEMO_DB_UPDATED_EVENT, onLocalUpdate);
+    }
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', onStorage);
+        window.removeEventListener(DEMO_DB_UPDATED_EVENT, onLocalUpdate);
+      }
+    };
+  }
+
+  const unsubs: Unsubscribe[] = [];
+  const pending = new Set<string>();
+  let syncedNotified = false;
+
+  const markSynced = (key: string) => {
+    pending.delete(key);
+    if (!syncedNotified && pending.size === 0) {
+      syncedNotified = true;
+      callbacks.onFirstSynced?.();
+    }
+  };
+
+  const handleSnapError = (key: string, op: OperationType, path: string, err: unknown) => {
+    const info = buildFirestoreErrorInfo(err, op, path);
+    console.error('Firestore Realtime Error: ', JSON.stringify(info));
+    markSynced(key);
+    callbacks.onError?.(new Error(JSON.stringify(info)), path);
+  };
+
+  if (profile.role === 'admin') {
+    ['settings', 'plans', 'clients', 'payments', 'installations', 'incomes', 'expenses', 'users'].forEach(
+      (k) => pending.add(k)
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'general'),
+        (snap) => {
+          callbacks.onSettings(snap.exists() ? mapSettingsData(snap.data()) : DEFAULT_SETTINGS);
+          markSynced('settings');
+        },
+        (err) => handleSnapError('settings', OperationType.GET, 'settings/general', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'plans'), limit(50)),
+        (snap) => {
+          callbacks.onPlans(snap.docs.map(mapPlanDoc).sort((a, b) => a.speedMbps - b.speedMbps));
+          markSynced('plans');
+        },
+        (err) => handleSnapError('plans', OperationType.LIST, 'plans', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'clients'), orderBy('cutoffDate', 'asc'), limit(3000)),
+        (snap) => {
+          callbacks.onClients(snap.docs.map(mapClientDoc));
+          markSynced('clients');
+        },
+        (err) => handleSnapError('clients', OperationType.LIST, 'clients', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'payments'), orderBy('paymentDate', 'desc'), limit(2000)),
+        (snap) => {
+          callbacks.onPayments(snap.docs.map(mapPaymentDoc));
+          markSynced('payments');
+        },
+        (err) => handleSnapError('payments', OperationType.LIST, 'payments', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'installations'), orderBy('scheduledDate', 'desc'), limit(500)),
+        (snap) => {
+          callbacks.onOrders(snap.docs.map(mapOrderDoc));
+          markSynced('installations');
+        },
+        (err) => handleSnapError('installations', OperationType.LIST, 'installations', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'incomes'), orderBy('date', 'desc'), limit(2000)),
+        (snap) => {
+          callbacks.onIncomes(snap.docs.map(mapIncomeDoc));
+          markSynced('incomes');
+        },
+        (err) => handleSnapError('incomes', OperationType.LIST, 'incomes', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'expenses'), orderBy('date', 'desc'), limit(1000)),
+        (snap) => {
+          callbacks.onExpenses(snap.docs.map(mapExpenseDoc));
+          markSynced('expenses');
+        },
+        (err) => handleSnapError('expenses', OperationType.LIST, 'expenses', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users'), limit(100)),
+        (snap) => {
+          callbacks.onUsers(snap.docs.map(mapUserDoc));
+          markSynced('users');
+        },
+        (err) => handleSnapError('users', OperationType.LIST, 'users', err)
+      )
+    );
+  } else {
+    // Strict technician isolation: never subscribe to financial or client collections
+    callbacks.onClients([]);
+    callbacks.onPayments([]);
+    callbacks.onIncomes([]);
+    callbacks.onExpenses([]);
+
+    ['plans', 'installations_avail', 'installations_mine'].forEach((k) => pending.add(k));
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'plans'), where('active', '==', true), limit(50)),
+        (snap) => {
+          callbacks.onPlans(snap.docs.map(mapPlanDoc).sort((a, b) => a.speedMbps - b.speedMbps));
+          markSynced('plans');
+        },
+        (err) => handleSnapError('plans', OperationType.LIST, 'plans', err)
+      )
+    );
+
+    let availOrders: InstallationOrder[] = [];
+    let mineOrders: InstallationOrder[] = [];
+    const emitMergedOrders = () => {
+      const merged = new Map<string, InstallationOrder>();
+      availOrders.forEach((o) => merged.set(o.id, o));
+      mineOrders.forEach((o) => merged.set(o.id, o));
+      callbacks.onOrders(
+        Array.from(merged.values()).sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate))
+      );
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'installations'), where('status', '==', 'disponible'), limit(100)),
+        (snap) => {
+          availOrders = snap.docs.map(mapOrderDoc);
+          emitMergedOrders();
+          markSynced('installations_avail');
+        },
+        (err) => handleSnapError('installations_avail', OperationType.LIST, 'installations', err)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'installations'), where('assignedTechId', '==', profile.uid), limit(100)),
+        (snap) => {
+          mineOrders = snap.docs.map(mapOrderDoc);
+          emitMergedOrders();
+          markSynced('installations_mine');
+        },
+        (err) => handleSnapError('installations_mine', OperationType.LIST, 'installations', err)
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((fn) => fn());
+  };
 }
 
 /**

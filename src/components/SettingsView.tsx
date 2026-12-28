@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Plus, Save, Smartphone, Trash2, Upload, X } from 'lucide-react';
 import type {
   ClientRecord,
@@ -51,6 +51,10 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [form, setForm] = useState<CompanySettings>(settings);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setForm(settings);
+  }, [settings]);
 
   const [newPlan, setNewPlan] = useState({
     name: '',

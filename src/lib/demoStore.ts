@@ -10,7 +10,9 @@ import type {
 } from '../types';
 import { addOneMonth, currentMonthLabel, todayIso } from './format';
 
-const DATA_KEY = 'fibrapin_demo_data_v2';
+export const DEMO_DB_STORAGE_KEY = 'fibrapin_demo_data_v2';
+export const DEMO_DB_UPDATED_EVENT = 'fibrapin-demo-db-updated';
+const DATA_KEY = DEMO_DB_STORAGE_KEY;
 const SESSION_KEY = 'fibrapin_demo_session_v1';
 
 export interface DemoDatabase {
@@ -284,12 +286,19 @@ export function loadDemoDb(): DemoDatabase {
   return fresh;
 }
 
+export function invalidateDemoMemoryCache(): void {
+  memoryCache = null;
+}
+
 export function saveDemoDb(db: DemoDatabase): void {
   memoryCache = db;
   try {
     localStorage.setItem(DATA_KEY, JSON.stringify(db));
   } catch {
     // Keep in memory if localStorage quota is reached
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DEMO_DB_UPDATED_EVENT));
   }
 }
 
