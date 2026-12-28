@@ -4,6 +4,7 @@ import { ArrowRight, ShieldCheck, Wrench } from 'lucide-react';
 import type { UserProfile } from '../types';
 import { auth, googleProvider } from '../lib/firebase';
 import { authenticateDemoUser } from '../lib/demoStore';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const LOGIN_FIBER_IMG = '/src/assets/images/fibrapin_login_fiber_1798469237946.jpg';
 
@@ -64,34 +65,37 @@ export function LoginScreen({ onSelectTarget, onDemoLogin }: LoginScreenProps) {
     <div className="min-h-screen bg-[#F4F6F9] flex flex-col lg:flex-row">
       {/* Left Brand & Form Pane */}
       <div className="flex-1 flex flex-col justify-between px-8 py-10 lg:px-16 lg:py-12 max-w-2xl mx-auto lg:mx-0 lg:max-w-[52%]">
-        <div className="flex items-center gap-2.5">
-          <svg
-            width="28"
-            height="28"
-            viewBox="0 0 28 28"
-            fill="none"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <rect width="28" height="28" rx="7" fill="#0B4F9C" />
-            <path
-              d="M8 19L14 9L20 19"
-              stroke="white"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M11 19L14 14L17 19"
-              stroke="#93C5FD"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap">
-            Fibrapin
-          </span>
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <svg
+              width="28"
+              height="28"
+              viewBox="0 0 28 28"
+              fill="none"
+              aria-hidden="true"
+              className="shrink-0"
+            >
+              <rect width="28" height="28" rx="7" fill="#0B4F9C" />
+              <path
+                d="M8 19L14 9L20 19"
+                stroke="white"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M11 19L14 14L17 19"
+                stroke="#93C5FD"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap">
+              Fibrapin
+            </span>
+          </div>
+          <PWAInstallButton variant="header" />
         </div>
 
         <div className="my-10 lg:my-0 max-w-md space-y-6">

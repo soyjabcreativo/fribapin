@@ -31,10 +31,10 @@ export function PWAInstallButton({ variant = 'sidebar', onNotify }: PWAInstallBu
       <button
         type="button"
         onClick={() => void handleClick()}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0B4F9C] bg-white border border-[#0B4F9C]/30 hover:bg-[#0B4F9C]/5 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B4F9C] bg-[#0B4F9C]/5 border border-[#0B4F9C]/35 hover:bg-[#0B4F9C]/10 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden sm:inline">Instalar app</span>
+        <span>Instalar app</span>
       </button>
     ) : variant === 'card' ? (
       isInstalled ? (
@@ -73,7 +73,7 @@ export function PWAInstallButton({ variant = 'sidebar', onNotify }: PWAInstallBu
               <div className="flex items-center gap-2.5">
                 <Smartphone className="w-5 h-5 text-[#0B4F9C] shrink-0" />
                 <h3 className="text-base font-semibold text-slate-900">
-                  Instalar Fibrapin en tu equipo
+                  Cómo instalar Fibrapin
                 </h3>
               </div>
               <button
@@ -87,38 +87,54 @@ export function PWAInstallButton({ variant = 'sidebar', onNotify }: PWAInstallBu
             </div>
 
             {isIOS ? (
-              <ol className="text-sm text-slate-600 space-y-2.5 list-decimal list-inside leading-relaxed">
-                <li>
-                  Toca el botón{' '}
-                  <span className="inline-flex items-center gap-1 font-medium text-slate-900">
-                    Compartir <Share className="w-3.5 h-3.5" />
-                  </span>{' '}
-                  en la barra de Safari.
-                </li>
-                <li>
-                  Desliza hacia abajo y selecciona{' '}
-                  <strong className="text-slate-900">Agregar a pantalla de inicio</strong>.
-                </li>
-                <li>
-                  Pulsa <strong className="text-slate-900">Agregar</strong> para abrir Fibrapin como
-                  aplicación independiente.
-                </li>
-              </ol>
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold text-slate-900">En iPhone o iPad (Safari):</p>
+                <ol className="text-sm text-slate-600 space-y-2 list-decimal list-inside leading-relaxed">
+                  <li>
+                    Toca el botón{' '}
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-900">
+                      Compartir <Share className="w-3.5 h-3.5" />
+                    </span>{' '}
+                    en la barra inferior.
+                  </li>
+                  <li>
+                    Selecciona <strong className="text-slate-900">Agregar a pantalla de inicio</strong>.
+                  </li>
+                  <li>
+                    Pulsa <strong className="text-slate-900">Agregar</strong> en la esquina superior
+                    derecha.
+                  </li>
+                </ol>
+              </div>
             ) : (
-              <ol className="text-sm text-slate-600 space-y-2.5 list-decimal list-inside leading-relaxed">
-                <li>
-                  Abre el menú de tu navegador (Chrome, Edge o Brave) o busca el ícono de instalación
-                  en la barra de direcciones.
-                </li>
-                <li>
-                  Selecciona <strong className="text-slate-900">Instalar Fibrapin</strong> o{' '}
-                  <strong className="text-slate-900">Agregar a la pantalla principal</strong>.
-                </li>
-                <li>
-                  Si abriste la app dentro de una vista integrada, ábrela primero en una pestaña
-                  directa del navegador para activar la instalación automática.
-                </li>
-              </ol>
+              <div className="space-y-4 text-sm text-slate-600 leading-relaxed">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-slate-900">En Android (Chrome):</p>
+                  <ol className="space-y-1 list-decimal list-inside text-xs">
+                    <li>
+                      Toca los tres puntos (<strong className="text-slate-900">⋮</strong>) arriba a
+                      la derecha.
+                    </li>
+                    <li>
+                      Pulsa <strong className="text-slate-900">Instalar aplicación</strong> o{' '}
+                      <strong className="text-slate-900">Agregar a pantalla principal</strong>.
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  <p className="text-xs font-semibold text-slate-900">En computadora (Chrome / Edge):</p>
+                  <ol className="space-y-1 list-decimal list-inside text-xs">
+                    <li>
+                      Haz clic en el ícono de <strong className="text-slate-900">Instalar</strong> en
+                      la barra de direcciones (arriba a la derecha).
+                    </li>
+                    <li>
+                      Confirma pulsando <strong className="text-slate-900">Instalar</strong>.
+                    </li>
+                  </ol>
+                </div>
+              </div>
             )}
 
             <div className="pt-2 border-t border-slate-100 flex justify-end">

@@ -715,12 +715,13 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             <RatesBar
               rates={liveRates}
               loading={loadingRates}
               onRefresh={() => void loadLiveRates(true)}
             />
+            <PWAInstallButton variant="header" onNotify={notify} />
             <button
               type="button"
               onClick={() => {
