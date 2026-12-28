@@ -73,15 +73,12 @@ export function computeClientStatus(
 }
 
 export function buildCutoffFromYearMonth(year: number, month1To12: number, day: number): string {
-  const safeYear = Number.isFinite(year) && year >= 2000 && year <= 2099 ? Math.round(year) : new Date().getFullYear();
-  const safeMonth = Number.isFinite(month1To12) ? Math.round(month1To12) : 1;
-  const date = new Date(safeYear, safeMonth - 1, 1, 12, 0, 0);
-  if (Number.isNaN(date.getTime())) return todayIso();
+  const date = new Date(year, month1To12 - 1, 1, 12, 0, 0);
   const y = date.getFullYear();
   const m = date.getMonth(); // 0-11
   const maxDay = new Date(y, m + 1, 0).getDate();
   const safeDay = Math.min(Math.max(1, Math.round(day || 1)), maxDay);
-  return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+  return `${y}-${String(m + 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
 }
 
 const SPANISH_MONTHS: Record<string, number> = {
@@ -342,10 +339,7 @@ export function normalizeDateIso(raw: unknown, fallback?: string): string {
     const a = Number(dmy[1]);
     const b = Number(dmy[2]);
     const yy = dmy[3];
-    let year = Number(yy.length === 2 ? `20${yy}` : yy);
-    if (!Number.isFinite(year) || year < 2000 || year > 2099) {
-      year = new Date().getFullYear();
-    }
+    const year = yy.length === 2 ? `20${yy}` : yy;
     let day = a;
     let month = b;
     // Unambiguous US MM/DD/YYYY swap when second part > 12 and first <= 12
@@ -354,7 +348,7 @@ export function normalizeDateIso(raw: unknown, fallback?: string): string {
       day = b;
     }
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
   }
 
@@ -370,18 +364,16 @@ export function normalizeDateIso(raw: unknown, fallback?: string): string {
     const yy = textDate[3];
     const year = yy.length === 2 ? 2000 + Number(yy) : Number(yy);
     if (month && day >= 1 && day <= 31 && year >= 2000 && year <= 2040) {
-      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
   }
 
   const parsed = new Date(str);
   if (!Number.isNaN(parsed.getTime())) {
     const y = parsed.getFullYear();
-    if (y >= 2000 && y <= 2099) {
-      const m = String(parsed.getMonth() + 1).padStart(2, '0');
-      const d = String(parsed.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    }
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
   return fb;
 }

@@ -1,75 +1,80 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { isSupabaseAuthConfigured, supabase } from './supabase';
 
 const app = initializeApp(firebaseConfig);
 
+// Pass firestoreDatabaseId explicitly (Enterprise Edition named database)
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+let connectionTested = false;
+export async function testFirestoreConnection(): Promise<void> {
+  if (connectionTested) return;
+  connectionTested = true;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+    // Permission denied on nonexistent test doc is expected when default-deny is active
+  }
+}
+
 export const BOOTSTRAP_ADMIN_EMAIL = 'jabcreativo@gmail.com';
-
-async function resolveBearerToken(): Promise<string> {
-  if (isSupabaseAuthConfigured && supabase) {
-    const { data, error } = await supabase.auth.getSession();
-    if (!error && data.session?.access_token) {
-      return data.session.access_token;
-    }
-  }
-
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  if (user) {
-    return user.getIdToken();
-  }
-
-  throw new Error('Debes iniciar sesión para continuar.');
-}
-
-export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  const token = await resolveBearerToken();
-  const headers = new Headers(init.headers || {});
-  headers.set('Authorization', `Bearer ${token}`);
-  if (!headers.has('Content-Type') && init.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-  headers.set('X-Requested-With', 'fibrapin');
-
-  return fetch(input, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-  });
-}
-
-export async function pgApiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await authFetch(path, init);
-  const rawText = await res.text();
-  let parsed: unknown = null;
-  if (rawText) {
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      parsed = null;
-    }
-  }
-
-  if (!res.ok) {
-    const errMsg =
-      parsed &&
-      typeof parsed === 'object' &&
-      'error' in parsed &&
-      typeof (parsed as { error?: unknown }).error === 'string'
-        ? (parsed as { error: string }).error
-        : `Error de servidor (${res.status}).`;
-    throw new Error(errMsg);
-  }
-
-  if (parsed === null && rawText) {
-    throw new Error('Respuesta inesperada del servidor.');
-  }
-
-  return parsed as T;
-}

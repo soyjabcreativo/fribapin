@@ -356,21 +356,14 @@ export function ClientsView({
       } else {
         setImportResult(parsed.result);
       }
-    } catch (err) {
-      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
-      onNotify(`Error leyendo el archivo Excel/CSV. Verifica el formato.${detail}`, 'err');
+    } catch {
+      onNotify('Error leyendo el archivo Excel/CSV. Verifica el formato.', 'err');
     }
   };
 
   const handleCommitImport = async () => {
     if (legacyResult) {
-      if (
-        legacyResult.payments.length === 0 &&
-        legacyResult.newClients.length === 0 &&
-        legacyResult.existingMatches.length === 0
-      ) {
-        return;
-      }
+      if (legacyResult.payments.length === 0 && legacyResult.newClients.length === 0) return;
       setImporting(true);
       const totalOps =
         legacyResult.newClients.length +
@@ -392,9 +385,8 @@ export function ClientsView({
         onNotify(
           `Importación completa: ${res.clientsCreated} clientes nuevos, ${res.clientsUpdated} actualizados y ${res.paymentsCreated} pagos registrados.`
         );
-      } catch (err) {
-        const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
-        onNotify(`Ocurrió un error al importar el CSV del sistema anterior.${detail}`, 'err');
+      } catch {
+        onNotify('Ocurrió un error al importar el CSV del sistema anterior.', 'err');
       } finally {
         setImporting(false);
       }
@@ -412,9 +404,8 @@ export function ClientsView({
       resetImportModalState();
       setShowImportModal(false);
       onNotify(`Se importaron ${count.toLocaleString('es-VE')} clientes correctamente.`);
-    } catch (err) {
-      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
-      onNotify(`Ocurrió un error al importar el lote de clientes.${detail}`, 'err');
+    } catch {
+      onNotify('Ocurrió un error al importar el lote de clientes.', 'err');
     } finally {
       setImporting(false);
     }
@@ -1495,9 +1486,7 @@ export function ClientsView({
                       type="button"
                       disabled={
                         importing ||
-                        (legacyResult.payments.length === 0 &&
-                          legacyResult.newClients.length === 0 &&
-                          legacyResult.existingMatches.length === 0)
+                        (legacyResult.payments.length === 0 && legacyResult.newClients.length === 0)
                       }
                       onClick={handleCommitImport}
                       className="px-5 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] disabled:opacity-50 rounded-lg cursor-pointer"

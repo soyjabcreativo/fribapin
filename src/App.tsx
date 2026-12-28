@@ -27,8 +27,7 @@ import type {
   PaymentRecord,
   UserProfile,
 } from './types';
-import { BOOTSTRAP_ADMIN_EMAIL, auth, googleProvider } from './lib/firebase';
-import { isSupabaseAuthConfigured, supabase } from './lib/supabase';
+import { BOOTSTRAP_ADMIN_EMAIL, auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   DEFAULT_SETTINGS,
   ensureUserProfile,
@@ -45,12 +44,11 @@ import {
   seedDemoDataset,
   setDemoMode,
 } from './lib/dataService';
-import { saveDemoSession } from './lib/demoStore';
 import {
-  loginWithSqlite,
-  logoutSqliteSession,
-  restoreSqliteSession,
-} from './lib/sqliteClient';
+  DEMO_USERS,
+  getSavedDemoSession,
+  saveDemoSession,
+} from './lib/demoStore';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { ClientsView } from './components/ClientsView';
@@ -159,116 +157,48 @@ export default function App() {
   }, [loadLiveRates]);
 
   useEffect(() => {
-    let active = true;
-    let unsub: (() => void) | undefined;
-
-    const initAuth = async () => {
-      const sqliteUser = await restoreSqliteSession();
-      if (!active) return;
-      if (sqliteUser) {
-        setDemoMode(true);
-        setUserProfile(sqliteUser);
+    const savedDemo = getSavedDemoSession();
+    if (savedDemo) {
+      setDemoMode(true);
+      setUserProfile(savedDemo);
+      setAuthReady(true);
+      return;
+    }
+    testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (getSavedDemoSession()) {
+        return;
+      }
+      if (!fbUser || !fbUser.email) {
+        setDemoMode(false);
+        setUserProfile(null);
         setAuthReady(true);
         return;
       }
-
-      if (isSupabaseAuthConfigured && supabase) {
-        const handleSupabaseUser = async (
-          sbUser: {
-            id: string;
-            email?: string;
-            email_confirmed_at?: string | null;
-            user_metadata?: { full_name?: string; name?: string };
-          } | null
-        ) => {
-          if (!active || isDemoMode()) return;
-          if (!sbUser || !sbUser.email) {
-            setDemoMode(false);
-            setUserProfile(null);
-            setAuthReady(true);
-            return;
-          }
-          try {
-            setDemoMode(false);
-            const displayName =
-              sbUser.user_metadata?.full_name ||
-              sbUser.user_metadata?.name ||
-              sbUser.email.split('@')[0];
-            const profile = await ensureUserProfile(
-              sbUser.id,
-              sbUser.email,
-              displayName,
-              Boolean(sbUser.email_confirmed_at)
-            );
-            setUserProfile(profile);
-            if (profile.role === 'admin' && intendedTargetRef.current === 'tecnico') {
-              setPreviewTechMode(true);
-            } else if (profile.role === 'admin') {
-              setPreviewTechMode(false);
-            } else if (intendedTargetRef.current === 'admin') {
-              setShowAdminAccessModal(true);
-            }
-          } catch (err) {
-            console.error(err);
-            setUserProfile(null);
-          } finally {
-            setAuthReady(true);
-          }
-        };
-
-        const {
-          data: { subscription },
-        } = supabase.auth.onAuthStateChange((_event, session) => {
-          void handleSupabaseUser(session?.user ?? null);
-        });
-        unsub = () => subscription.unsubscribe();
-
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-        await handleSupabaseUser(session?.user ?? null);
-        return;
+      try {
+        setDemoMode(false);
+        const profile = await ensureUserProfile(
+          fbUser.uid,
+          fbUser.email,
+          fbUser.displayName || fbUser.email.split('@')[0],
+          fbUser.emailVerified
+        );
+        setUserProfile(profile);
+        if (profile.role === 'admin' && intendedTargetRef.current === 'tecnico') {
+          setPreviewTechMode(true);
+        } else if (profile.role === 'admin') {
+          setPreviewTechMode(false);
+        } else if (intendedTargetRef.current === 'admin') {
+          setShowAdminAccessModal(true);
+        }
+      } catch (err) {
+        console.error(err);
+        setUserProfile(null);
+      } finally {
+        setAuthReady(true);
       }
-
-      unsub = onAuthStateChanged(auth, async (fbUser) => {
-        if (!active) return;
-        if (isDemoMode()) return;
-        if (!fbUser || !fbUser.email) {
-          setDemoMode(false);
-          setUserProfile(null);
-          setAuthReady(true);
-          return;
-        }
-        try {
-          setDemoMode(false);
-          const profile = await ensureUserProfile(
-            fbUser.uid,
-            fbUser.email,
-            fbUser.displayName || fbUser.email.split('@')[0],
-            fbUser.emailVerified
-          );
-          setUserProfile(profile);
-          if (profile.role === 'admin' && intendedTargetRef.current === 'tecnico') {
-            setPreviewTechMode(true);
-          } else if (profile.role === 'admin') {
-            setPreviewTechMode(false);
-          } else if (intendedTargetRef.current === 'admin') {
-            setShowAdminAccessModal(true);
-          }
-        } catch (err) {
-          console.error(err);
-          setUserProfile(null);
-        } finally {
-          setAuthReady(true);
-        }
-      });
-    };
-
-    void initAuth();
-    return () => {
-      active = false;
-      unsub?.();
-    };
+    });
+    return () => unsub();
   }, []);
 
   const loadWorkspaceData = useCallback(async (profile: UserProfile) => {
@@ -308,12 +238,7 @@ export default function App() {
       }
     } catch (err) {
       console.error(err);
-      notify(
-        isDemoMode()
-          ? 'Error cargando los datos desde SQLite.'
-          : 'Error cargando los datos desde la nube.',
-        'err'
-      );
+      notify('Error cargando los datos desde la nube.', 'err');
     } finally {
       setLoadingData(false);
     }
@@ -347,25 +272,22 @@ export default function App() {
 
   const handleDemoLogin = (profile: UserProfile) => {
     setDemoMode(true);
-    saveDemoSession(null);
+    saveDemoSession(profile);
     setPreviewTechMode(false);
     setShowAdminAccessModal(false);
     setActiveTab('resumen');
     setUserProfile(profile);
     notify(
       profile.role === 'admin'
-        ? 'Sesión iniciada como demoadmin (SQLite activo).'
-        : 'Sesión iniciada como demotec (Portal técnico).'
+        ? 'Sesión de prueba iniciada como demoadmin (Panel administrativo).'
+        : 'Sesión de prueba iniciada como demotec (Portal técnico).'
     );
   };
 
   const handleSignOut = async () => {
     if (isDemoMode()) {
-      await logoutSqliteSession();
       saveDemoSession(null);
       setDemoMode(false);
-    } else if (isSupabaseAuthConfigured && supabase) {
-      await supabase.auth.signOut();
     } else {
       await signOut(auth);
     }
@@ -570,7 +492,7 @@ export default function App() {
               <p className="text-xs text-slate-500 leading-relaxed">
                 {isDemoMode() ? (
                   <>
-                    Sesión iniciada con base de datos SQLite en servidor. Cambia a la cuenta{' '}
+                    Estás en modo de prueba local. Cambia a la cuenta{' '}
                     <span className="font-mono">demoadmin</span> para acceder a clientes, pagos BDV
                     y finanzas.
                   </>
@@ -593,14 +515,7 @@ export default function App() {
                 {isDemoMode() ? (
                   <button
                     type="button"
-                    onClick={async () => {
-                      try {
-                        const { user } = await loginWithSqlite('demoadmin', 'demoadmin');
-                        handleDemoLogin(user);
-                      } catch {
-                        notify('No se pudo cambiar a la cuenta administradora.', 'err');
-                      }
-                    }}
+                    onClick={() => handleDemoLogin(DEMO_USERS.demoadmin.profile)}
                     className="px-4 py-2 text-xs font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg cursor-pointer whitespace-nowrap"
                   >
                     Entrar como demoadmin
@@ -612,12 +527,7 @@ export default function App() {
                       intendedTargetRef.current = 'admin';
                       setShowAdminAccessModal(false);
                       try {
-                        if (isSupabaseAuthConfigured && supabase) {
-                          await supabase.auth.signOut();
-                          setUserProfile(null);
-                        } else {
-                          await signInWithPopup(auth, googleProvider);
-                        }
+                        await signInWithPopup(auth, googleProvider);
                       } catch {
                         notify('No se pudo cambiar de cuenta.', 'err');
                       }
