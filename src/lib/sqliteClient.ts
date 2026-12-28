@@ -2,6 +2,7 @@ import type { UserProfile } from '../types';
 
 export interface SqliteDbStats {
   engine: 'sqlite';
+  ephemeral?: boolean;
   fileName: string;
   sizeBytes: number;
   counts: {

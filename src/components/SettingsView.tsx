@@ -286,6 +286,14 @@ export function SettingsView({
             </div>
           </div>
 
+          {dbStats?.ephemeral && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
+              Aviso de alojamiento serverless: esta instancia usa almacenamiento temporal del
+              contenedor. Descarga respaldos periódicos o inicia sesión con Google para sincronizar
+              en Firestore de forma permanente.
+            </p>
+          )}
+
           {localSummary.totalReal > 0 && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
               <p className="text-xs text-amber-800">

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "server/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/|assets/|src/assets/|manifest\\.webmanifest|sw\\.js|workbox-.*|registerSW\\.js|.*\\.(?:png|svg|ico|webp|jpg|jpeg|css|js|json|woff2|txt|xml)).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

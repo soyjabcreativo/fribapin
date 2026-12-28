@@ -8,14 +8,38 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
+
+function resolveWritableDataDir(): { dir: string; ephemeral: boolean } {
+  const localDir = path.resolve(PROJECT_ROOT, 'data');
+  const tmpDir = path.resolve('/tmp', 'fibrapin-data');
+  const forceTmp = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+
+  if (!forceTmp) {
+    try {
+      if (!fs.existsSync(localDir)) {
+        fs.mkdirSync(localDir, { recursive: true });
+      }
+      fs.accessSync(localDir, fs.constants.W_OK);
+      return { dir: localDir, ephemeral: false };
+    } catch {
+      // Read-only filesystem; fall back to /tmp
+    }
+  }
+
+  if (!fs.existsSync(tmpDir)) {
+    fs.mkdirSync(tmpDir, { recursive: true });
+  }
+  return { dir: tmpDir, ephemeral: true };
+}
+
+const { dir: DATA_DIR, ephemeral: IS_EPHEMERAL_FS } = resolveWritableDataDir();
 
 function resolveDbPath(): string {
   const configured = String(process.env.SQLITE_DB_PATH || '').trim();
   if (!configured) {
     return path.join(DATA_DIR, 'fibrapin.sqlite');
   }
-  // Confine SQLITE_DB_PATH strictly within the project data directory
+  // Confine SQLITE_DB_PATH strictly within the active writable data directory
   const resolved = path.resolve(DATA_DIR, path.basename(configured));
   if (!resolved.startsWith(DATA_DIR + path.sep) && resolved !== DATA_DIR) {
     throw new Error('SQLITE_DB_PATH fuera del directorio permitido.');
@@ -26,10 +50,6 @@ function resolveDbPath(): string {
 }
 
 export const DB_FILE_PATH = resolveDbPath();
-
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
 
 const db = new Database(DB_FILE_PATH);
 db.pragma('journal_mode = WAL');
@@ -693,6 +713,7 @@ export function getDbStats() {
 
   return {
     engine: 'sqlite' as const,
+    ephemeral: IS_EPHEMERAL_FS,
     fileName: path.basename(DB_FILE_PATH),
     sizeBytes,
     counts: {
