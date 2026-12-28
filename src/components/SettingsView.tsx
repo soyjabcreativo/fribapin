@@ -302,8 +302,8 @@ export function SettingsView({
           {dbStats?.ephemeral && (
             <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
               Aviso de alojamiento serverless: esta instancia usa almacenamiento temporal del
-              contenedor. Descarga respaldos periódicos o inicia sesión con Google para sincronizar
-              en Firestore de forma permanente.
+              contenedor. Descarga respaldos periódicos o inicia sesión con Google para guardar tus
+              datos en PostgreSQL en la nube de forma permanente.
             </p>
           )}
 

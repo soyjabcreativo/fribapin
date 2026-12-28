@@ -27,7 +27,7 @@ import type {
   PaymentRecord,
   UserProfile,
 } from './types';
-import { BOOTSTRAP_ADMIN_EMAIL, auth, googleProvider, testFirestoreConnection } from './lib/firebase';
+import { BOOTSTRAP_ADMIN_EMAIL, auth, googleProvider } from './lib/firebase';
 import {
   DEFAULT_SETTINGS,
   ensureUserProfile,
@@ -171,7 +171,6 @@ export default function App() {
         return;
       }
 
-      testFirestoreConnection();
       unsub = onAuthStateChanged(auth, async (fbUser) => {
         if (!active) return;
         if (isDemoMode()) return;

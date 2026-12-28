@@ -36,6 +36,40 @@ import {
   upsertPlan,
 } from './db.ts';
 import type { SessionUser } from './db.ts';
+import {
+  requireFirebaseAdmin,
+  requireFirebaseAuth,
+  type FirebaseAuthedRequest,
+} from '../src/middleware/auth.ts';
+import {
+  bulkImportPgClients,
+  bulkImportPgLegacyCsv,
+  claimPgInstallation,
+  clearPgData,
+  completePgInstallation,
+  createPgExpense,
+  createPgIncome,
+  createPgInstallation,
+  deletePgClient,
+  deletePgExpense,
+  deletePgIncome,
+  deletePgInstallation,
+  getPgSettings,
+  listPgClients,
+  listPgExpenses,
+  listPgIncomes,
+  listPgInstallations,
+  listPgPayments,
+  listPgPlans,
+  listPgUsers,
+  recordPgPaymentAtomic,
+  releasePgInstallation,
+  seedPgDemoRecords,
+  updatePgSettings,
+  updatePgUserRole,
+  upsertPgClient,
+  upsertPgPlan,
+} from '../src/db/repository.ts';
 
 // ------------------------------------------------------------------
 // In-memory caches to keep public APIs fast & polite
@@ -738,6 +772,362 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
+  // ------------------------------------------------------------------
+  // Cloud SQL / PostgreSQL Endpoints (Firebase Auth + Drizzle ORM)
+  // ------------------------------------------------------------------
+  app.post('/api/pg/session', requireFirebaseAuth, (req: FirebaseAuthedRequest, res) => {
+    res.json({ user: req.pgUser });
+  });
+
+  app.get('/api/pg/settings', requireFirebaseAdmin, async (_req, res, next) => {
+    try {
+      res.json(await getPgSettings());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/pg/settings', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      if (!req.body || typeof req.body !== 'object') {
+        res.status(400).json({ error: 'Datos inválidos.' });
+        return;
+      }
+      await updatePgSettings(req.body as Record<string, unknown>);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/pg/plans', requireFirebaseAuth, async (req, res, next) => {
+    try {
+      const activeOnly = req.query.active === '1';
+      res.json(await listPgPlans(activeOnly));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/plans', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      if (!req.body || !String(req.body.name || '').trim()) {
+        res.status(400).json({ error: 'El nombre del plan es obligatorio.' });
+        return;
+      }
+      const id = await upsertPgPlan(req.body as Record<string, unknown>);
+      res.status(201).json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/pg/plans/:id', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      const id = await upsertPgPlan((req.body || {}) as Record<string, unknown>, req.params.id);
+      res.json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/pg/clients', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      const lim = Number(req.query.limit) || 5000;
+      res.json(await listPgClients(lim));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/clients', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      if (!req.body || typeof req.body !== 'object') {
+        res.status(400).json({ error: 'Datos de cliente inválidos.' });
+        return;
+      }
+      const id = await upsertPgClient(req.body as Record<string, unknown>, req.pgUser!.uid);
+      res.status(201).json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/pg/clients/:id', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const id = await upsertPgClient(
+        (req.body || {}) as Record<string, unknown>,
+        req.pgUser!.uid,
+        req.params.id
+      );
+      res.json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/pg/clients/:id', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      res.json({ ok: await deletePgClient(req.params.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/clients/import', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const rows = req.body?.rows;
+      if (!Array.isArray(rows) || rows.length === 0) {
+        res.status(400).json({ error: 'No se recibieron filas para importar.' });
+        return;
+      }
+      if (rows.length > 5000) {
+        res.status(400).json({ error: 'Máximo 5000 registros por lote.' });
+        return;
+      }
+      const imported = await bulkImportPgClients(rows as Record<string, unknown>[], req.pgUser!.uid);
+      res.json({ imported });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post(
+    '/api/pg/clients/import-legacy',
+    requireFirebaseAdmin,
+    async (req: FirebaseAuthedRequest, res, next) => {
+      try {
+        const newClients = Array.isArray(req.body?.newClients) ? req.body.newClients : [];
+        const existingMatches = Array.isArray(req.body?.existingMatches)
+          ? req.body.existingMatches
+          : [];
+        const payments = Array.isArray(req.body?.payments) ? req.body.payments : [];
+        const bcvRate = Number(req.body?.bcvRate) || 949.22;
+        const includeIncomes = Boolean(req.body?.includeIncomes);
+
+        if (newClients.length + existingMatches.length + payments.length > 12000) {
+          res.status(400).json({ error: 'El lote supera el límite permitido.' });
+          return;
+        }
+
+        const result = await bulkImportPgLegacyCsv(
+          { newClients, existingMatches, payments },
+          req.pgUser!.uid,
+          bcvRate,
+          includeIncomes
+        );
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.get('/api/pg/payments', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      const lim = Number(req.query.limit) || 2000;
+      res.json(await listPgPayments(lim));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/payments/atomic', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const id = await recordPgPaymentAtomic(
+        (req.body || {}) as Record<string, unknown>,
+        req.pgUser!.uid
+      );
+      res.status(201).json({ id });
+    } catch (err) {
+      if ((err as { isClientError?: boolean })?.isClientError) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Datos inválidos.' });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  app.get('/api/pg/installations', requireFirebaseAuth, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const lim = Number(req.query.limit) || 500;
+      res.json(await listPgInstallations(req.pgUser!, lim));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/installations', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const id = await createPgInstallation((req.body || {}) as Record<string, unknown>, req.pgUser!.uid);
+      res.status(201).json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/pg/installations/:id', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      res.json({ ok: await deletePgInstallation(req.params.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/installations/:id/claim', requireFirebaseAuth, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const result = await claimPgInstallation(req.params.id, req.pgUser!);
+      if (result === 'not_found') {
+        res.status(404).json({ error: 'Orden no encontrada.' });
+        return;
+      }
+      if (result === 'forbidden') {
+        res.status(403).json({ error: 'No tienes permisos sobre esta orden.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/installations/:id/release', requireFirebaseAuth, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const result = await releasePgInstallation(req.params.id, req.pgUser!);
+      if (result === 'not_found') {
+        res.status(404).json({ error: 'Orden no encontrada.' });
+        return;
+      }
+      if (result === 'forbidden') {
+        res.status(403).json({ error: 'No tienes permisos sobre esta orden.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/installations/:id/complete', requireFirebaseAuth, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const result = await completePgInstallation(
+        req.params.id,
+        (req.body || {}) as Record<string, unknown>,
+        req.pgUser!
+      );
+      if (result === 'not_found') {
+        res.status(404).json({ error: 'Orden no encontrada.' });
+        return;
+      }
+      if (result === 'forbidden') {
+        res.status(403).json({ error: 'No tienes permisos sobre esta orden.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/pg/incomes', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      const lim = Number(req.query.limit) || 2000;
+      res.json(await listPgIncomes(lim));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/incomes', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const id = await createPgIncome((req.body || {}) as Record<string, unknown>, req.pgUser!.uid);
+      res.status(201).json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/pg/incomes/:id', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      res.json({ ok: await deletePgIncome(req.params.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/pg/expenses', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      const lim = Number(req.query.limit) || 1000;
+      res.json(await listPgExpenses(lim));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/expenses', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const id = await createPgExpense((req.body || {}) as Record<string, unknown>, req.pgUser!.uid);
+      res.status(201).json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/pg/expenses/:id', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      res.json({ ok: await deletePgExpense(req.params.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/pg/users', requireFirebaseAdmin, async (_req, res, next) => {
+    try {
+      res.json(await listPgUsers());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/pg/users/:uid/role', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const newRole = req.body?.role;
+      if (newRole !== 'admin' && newRole !== 'tecnico') {
+        res.status(400).json({ error: 'Rol inválido.' });
+        return;
+      }
+      if (req.params.uid === req.pgUser!.uid) {
+        res.status(400).json({ error: 'No puedes cambiar tu propio rol.' });
+        return;
+      }
+      const ok = await updatePgUserRole(req.params.uid, newRole);
+      res.json({ ok });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/cleanup', requireFirebaseAdmin, async (req, res, next) => {
+    try {
+      const demoOnly = Boolean(req.body?.demoOnly);
+      const keepPlans = req.body?.keepPlans !== false;
+      const removedCount = await clearPgData({ demoOnly, keepPlans });
+      res.json({ removedCount });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/pg/seed-demo', requireFirebaseAdmin, async (req: FirebaseAuthedRequest, res, next) => {
+    try {
+      const bcvRate = Number(req.body?.bcvRate) || 949.22;
+      await seedPgDemoRecords(req.pgUser!.uid, bcvRate);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Live Venezuelan Exchange Rates: BCV USD, BCV EUR, Binance P2P USDT/VES, Paralelo
   app.get('/api/rates', async (req, res) => {
     try {
@@ -843,9 +1233,9 @@ export function createApiApp(): express.Express {
       status < 500 && errObj?.message
         ? errObj.message
         : errObj?.message
-        ? `Error interno en SQLite: ${errObj.message}`
-        : 'Error interno procesando la base de datos SQLite.';
-    console.error('[API/SQLite Error]', errObj?.message || err);
+        ? errObj.message
+        : 'Error interno procesando la base de datos.';
+    console.error('[API Error]', errObj?.message || err);
     res.status(status).json({ error: message });
   });
 
