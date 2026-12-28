@@ -33,6 +33,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  headers.set('X-Requested-With', 'Fibrapin-App');
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
@@ -43,18 +44,32 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     credentials: 'same-origin',
   });
 
-  if (!res.ok) {
-    let message = `Error HTTP ${res.status}`;
+  const rawText = await res.text();
+  let parsedJson: unknown = null;
+  if (rawText) {
     try {
-      const payload = (await res.json()) as { error?: string };
-      if (payload?.error) message = payload.error;
+      parsedJson = JSON.parse(rawText);
     } catch {
-      // Ignore non-JSON error body
+      parsedJson = null;
     }
-    throw new Error(message);
   }
 
-  return (await res.json()) as T;
+  if (!res.ok) {
+    const errPayload = parsedJson as { error?: string } | null;
+    if (errPayload?.error) {
+      throw new Error(errPayload.error);
+    }
+    if (res.status === 413) {
+      throw new Error('El lote supera el límite de tamaño del servidor.');
+    }
+    throw new Error(`Error HTTP ${res.status} al comunicarse con SQLite.`);
+  }
+
+  if (parsedJson === null) {
+    throw new Error('El servidor devolvió una respuesta inesperada en lugar de datos SQLite.');
+  }
+
+  return parsedJson as T;
 }
 
 export async function loginWithSqlite(

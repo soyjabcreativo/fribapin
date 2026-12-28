@@ -272,7 +272,12 @@ async function readSheetRows(file: File): Promise<{ rows: Record<string, unknown
   const ext = file.name.toLowerCase();
   let workbook: XLSX.WorkBook;
   if (ext.endsWith('.csv') || ext.endsWith('.txt')) {
-    const rawText = (await file.text()).replace(/^\uFEFF/, '');
+    const buf = await file.arrayBuffer();
+    let rawText = new TextDecoder('utf-8').decode(buf);
+    if (rawText.includes('\uFFFD')) {
+      rawText = new TextDecoder('windows-1252').decode(buf);
+    }
+    rawText = rawText.replace(/^\uFEFF/, '');
     const lines = rawText.split(/\r?\n/).slice(0, 12);
     // Pick the first non-empty line with the most delimiters to detect separator accurately
     const sampleLine = lines.reduce(
@@ -678,16 +683,27 @@ function parseLegacyRows(
         (g.existing.lastPaymentDate || '') > g.latestDate
           ? g.existing.lastPaymentDate || g.latestDate
           : g.latestDate;
+      const existingCedula =
+        sanitizeStr(g.existing.cedula, 24).length >= 4
+          ? sanitizeStr(g.existing.cedula, 24)
+          : generatePlaceholderCedula(key);
+      const existingPhone =
+        sanitizeStr(g.phone || g.existing.phone, 32).length >= 5
+          ? sanitizeStr(g.phone || g.existing.phone, 32)
+          : '0000-0000000';
       existingMatches.push({
         clientKey: key,
         existingClientId: g.existing.id,
-        firstName: g.existing.firstName,
-        lastName: g.existing.lastName,
-        fullName: `${g.existing.firstName} ${g.existing.lastName}`,
-        cedula: g.existing.cedula,
+        firstName: sanitizeStr(g.existing.firstName, 80) || 'Cliente',
+        lastName: sanitizeStr(g.existing.lastName, 80) || 'Cliente',
+        fullName: `${g.existing.firstName} ${g.existing.lastName}`.trim() || 'Cliente',
+        cedula: existingCedula,
         sector: g.sector || g.existing.sector || g.existing.zone || '',
-        address: g.existing.address,
-        phone: g.phone || g.existing.phone,
+        address:
+          sanitizeStr(g.existing.address, 240).length >= 2
+            ? sanitizeStr(g.existing.address, 240)
+            : 'Delta Amacuro',
+        phone: existingPhone,
         planName: g.planName,
         planSpeedMbps: g.planSpeedMbps,
         monthlyFeeUsd: g.monthlyFeeUsd,
@@ -701,16 +717,18 @@ function parseLegacyRows(
     } else {
       const { firstName, lastName } = splitFullName(g.fullName);
       const cedula = generatePlaceholderCedula(key);
+      const cleanSector = g.sector || 'Sin sector';
+      const cleanAddress = g.sector ? `Sector ${g.sector}` : 'Delta Amacuro';
       newClients.push({
         clientKey: key,
-        firstName,
-        lastName,
+        firstName: firstName || 'Cliente',
+        lastName: lastName || 'Cliente',
         fullName: g.fullName,
         cedula,
-        sector: g.sector || 'Sin sector',
-        address: g.sector ? `Sector ${g.sector}` : 'Delta Amacuro',
-        phone: g.phone,
-        planName: g.planName,
+        sector: cleanSector,
+        address: cleanAddress.length >= 2 ? cleanAddress : 'Delta Amacuro',
+        phone: sanitizeStr(g.phone, 32).length >= 5 ? sanitizeStr(g.phone, 32) : '0000-0000000',
+        planName: g.planName || 'Fibra Hogar',
         planSpeedMbps: g.planSpeedMbps,
         monthlyFeeUsd: g.monthlyFeeUsd,
         installationDate: g.earliestDate || g.latestDate || today,

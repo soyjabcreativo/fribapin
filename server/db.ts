@@ -1,11 +1,12 @@
-import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
@@ -51,10 +52,127 @@ function resolveDbPath(): string {
 
 export const DB_FILE_PATH = resolveDbPath();
 
-const db = new Database(DB_FILE_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('synchronous = NORMAL');
+interface PreparedStmt {
+  run: (...params: unknown[]) => { changes: number };
+  get: (...params: unknown[]) => unknown;
+  all: (...params: unknown[]) => unknown[];
+}
+
+interface SqliteAdapter {
+  driver: 'better-sqlite3' | 'node:sqlite';
+  exec: (sql: string) => void;
+  prepare: (sql: string) => PreparedStmt;
+  transaction: <Args extends unknown[], R>(fn: (...args: Args) => R) => (...args: Args) => R;
+}
+
+function openSqliteAdapter(dbPath: string): SqliteAdapter {
+  try {
+    const BetterSqlite3 = require('better-sqlite3') as new (file: string) => {
+      pragma: (cmd: string) => unknown;
+      exec: (sql: string) => void;
+      prepare: (sql: string) => {
+        run: (...params: unknown[]) => { changes: number | bigint };
+        get: (...params: unknown[]) => unknown;
+        all: (...params: unknown[]) => unknown[];
+      };
+      transaction: <Args extends unknown[], R>(fn: (...args: Args) => R) => (...args: Args) => R;
+    };
+    const nativeDb = new BetterSqlite3(dbPath);
+    try {
+      nativeDb.pragma('busy_timeout = 5000');
+      nativeDb.pragma('foreign_keys = ON');
+      nativeDb.pragma('journal_mode = WAL');
+      nativeDb.pragma('synchronous = NORMAL');
+    } catch {
+      // Some container filesystems disallow WAL; continue with default journal mode
+    }
+    return {
+      driver: 'better-sqlite3',
+      exec: (sql: string) => nativeDb.exec(sql),
+      prepare: (sql: string) => {
+        const stmt = nativeDb.prepare(sql);
+        return {
+          run: (...params: unknown[]) => {
+            const res = stmt.run(...params);
+            return { changes: Number(res.changes || 0) };
+          },
+          get: (...params: unknown[]) => stmt.get(...params),
+          all: (...params: unknown[]) => stmt.all(...params),
+        };
+      },
+      transaction: <Args extends unknown[], R>(fn: (...args: Args) => R) =>
+        nativeDb.transaction(fn),
+    };
+  } catch {
+    // Fallback to Node.js built-in node:sqlite when native bindings are unavailable (e.g. serverless)
+    const { DatabaseSync } = require('node:sqlite') as {
+      DatabaseSync: new (file: string) => {
+        exec: (sql: string) => void;
+        prepare: (sql: string) => {
+          run: (...params: unknown[]) => { changes: number | bigint };
+          get: (...params: unknown[]) => unknown;
+          all: (...params: unknown[]) => unknown[];
+        };
+      };
+    };
+    const builtinDb = new DatabaseSync(dbPath);
+    try {
+      builtinDb.exec('PRAGMA busy_timeout = 5000;');
+      builtinDb.exec('PRAGMA foreign_keys = ON;');
+      builtinDb.exec('PRAGMA journal_mode = WAL;');
+      builtinDb.exec('PRAGMA synchronous = NORMAL;');
+    } catch {
+      // Continue with default journal mode if WAL is unavailable
+    }
+    let txDepth = 0;
+    return {
+      driver: 'node:sqlite',
+      exec: (sql: string) => builtinDb.exec(sql),
+      prepare: (sql: string) => {
+        const stmt = builtinDb.prepare(sql);
+        return {
+          run: (...params: unknown[]) => {
+            const res = stmt.run(...(params as never[]));
+            return { changes: Number(res.changes || 0) };
+          },
+          get: (...params: unknown[]) => {
+            const row = stmt.get(...(params as never[]));
+            return row && typeof row === 'object' ? { ...row } : row;
+          },
+          all: (...params: unknown[]) =>
+            stmt
+              .all(...(params as never[]))
+              .map((row) => (row && typeof row === 'object' ? { ...row } : row)),
+        };
+      },
+      transaction: <Args extends unknown[], R>(fn: (...args: Args) => R) => {
+        return (...args: Args): R => {
+          const isTop = txDepth === 0;
+          const sp = `sp_${txDepth}`;
+          txDepth += 1;
+          builtinDb.exec(isTop ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
+          try {
+            const result = fn(...args);
+            builtinDb.exec(isTop ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`);
+            return result;
+          } catch (err) {
+            try {
+              builtinDb.exec(isTop ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${sp}`);
+            } catch {
+              // Ignore secondary rollback error
+            }
+            throw err;
+          } finally {
+            txDepth -= 1;
+          }
+        };
+      },
+    };
+  }
+}
+
+const db = openSqliteAdapter(DB_FILE_PATH);
+export const SQLITE_DRIVER = db.driver;
 
 // ------------------------------------------------------------------
 // Schema
@@ -99,6 +217,11 @@ db.exec(`
     zone TEXT NOT NULL DEFAULT '',
     expiresAt INTEGER NOT NULL,
     FOREIGN KEY (uid) REFERENCES users(uid) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS revoked_tokens (
+    tokenHash TEXT PRIMARY KEY,
+    expiresAt INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS plans (
@@ -609,9 +732,69 @@ if (existingSeedMeta === null && existingClientsCount === 0) {
 // Auth & Sessions
 // ------------------------------------------------------------------
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const EPHEMERAL_SIGNING_KEY = crypto.randomBytes(32).toString('hex');
+
+function getSessionSigningKey(): string {
+  const configured = String(process.env.SESSION_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_SIGNING_KEY;
+}
+
+function signSessionPayload(payload: SessionUser & { exp: number; jti: string }): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(encoded).digest('base64url');
+  return `v1.${encoded}.${sig}`;
+}
+
+function verifySignedToken(rawToken: string): (SessionUser & { exp: number }) | null {
+  if (!rawToken.startsWith('v1.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(encoded)
+    .digest('base64url');
+
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionUser & {
+      exp?: number;
+    };
+    if (
+      !parsed ||
+      typeof parsed.uid !== 'string' ||
+      (parsed.role !== 'admin' && parsed.role !== 'tecnico') ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+    const revoked = db
+      .prepare('SELECT tokenHash FROM revoked_tokens WHERE tokenHash = ?')
+      .get(hashToken(rawToken));
+    if (revoked) return null;
+    return {
+      uid: parsed.uid,
+      role: parsed.role,
+      displayName: String(parsed.displayName || ''),
+      email: String(parsed.email || ''),
+      zone: String(parsed.zone || ''),
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function cleanupExpiredSessions(): void {
-  db.prepare('DELETE FROM sessions WHERE expiresAt < ?').run(Date.now());
+  const now = Date.now();
+  db.prepare('DELETE FROM sessions WHERE expiresAt < ?').run(now);
+  db.prepare('DELETE FROM revoked_tokens WHERE expiresAt < ?').run(now);
 }
 
 export function authenticateUser(
@@ -643,29 +826,31 @@ export function authenticateUser(
   }
 
   cleanupExpiredSessions();
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(rawToken);
   const expiresAt = Date.now() + SESSION_TTL_MS;
+  const user: SessionUser = {
+    uid: row.uid,
+    displayName: row.displayName,
+    email: row.email,
+    role: row.role,
+    zone: row.zone,
+  };
+  const rawToken = signSessionPayload({
+    ...user,
+    exp: expiresAt,
+    jti: crypto.randomBytes(16).toString('hex'),
+  });
+  const tokenHash = hashToken(rawToken);
 
   db.prepare(
     `INSERT INTO sessions (tokenHash, uid, role, displayName, email, zone, expiresAt)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(tokenHash, row.uid, row.role, row.displayName, row.email, row.zone, expiresAt);
 
-  return {
-    token: rawToken,
-    user: {
-      uid: row.uid,
-      displayName: row.displayName,
-      email: row.email,
-      role: row.role,
-      zone: row.zone,
-    },
-  };
+  return { token: rawToken, user };
 }
 
 export function getSessionUser(rawToken: string): SessionUser | null {
-  if (!rawToken || rawToken.length < 32 || rawToken.length > 256) return null;
+  if (!rawToken || rawToken.length < 32 || rawToken.length > 2048) return null;
   const tokenHash = hashToken(rawToken);
   const row = db
     .prepare(
@@ -673,23 +858,40 @@ export function getSessionUser(rawToken: string): SessionUser | null {
     )
     .get(tokenHash) as (SessionUser & { expiresAt: number }) | undefined;
 
-  if (!row) return null;
-  if (row.expiresAt < Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE tokenHash = ?').run(tokenHash);
-    return null;
+  if (row) {
+    if (row.expiresAt < Date.now()) {
+      db.prepare('DELETE FROM sessions WHERE tokenHash = ?').run(tokenHash);
+      return null;
+    }
+    return {
+      uid: row.uid,
+      role: row.role,
+      displayName: row.displayName,
+      email: row.email,
+      zone: row.zone,
+    };
   }
+
+  // Fallback to signed token verification across serverless instances
+  const verified = verifySignedToken(rawToken);
+  if (!verified) return null;
   return {
-    uid: row.uid,
-    role: row.role,
-    displayName: row.displayName,
-    email: row.email,
-    zone: row.zone,
+    uid: verified.uid,
+    role: verified.role,
+    displayName: verified.displayName,
+    email: verified.email,
+    zone: verified.zone,
   };
 }
 
 export function revokeSession(rawToken: string): void {
   if (!rawToken) return;
-  db.prepare('DELETE FROM sessions WHERE tokenHash = ?').run(hashToken(rawToken));
+  const tokenHash = hashToken(rawToken);
+  db.prepare('DELETE FROM sessions WHERE tokenHash = ?').run(tokenHash);
+  db.prepare('INSERT OR IGNORE INTO revoked_tokens (tokenHash, expiresAt) VALUES (?, ?)').run(
+    tokenHash,
+    Date.now() + SESSION_TTL_MS
+  );
 }
 
 // ------------------------------------------------------------------
@@ -713,6 +915,7 @@ export function getDbStats() {
 
   return {
     engine: 'sqlite' as const,
+    driver: SQLITE_DRIVER,
     ephemeral: IS_EPHEMERAL_FS,
     fileName: path.basename(DB_FILE_PATH),
     sizeBytes,
@@ -968,7 +1171,12 @@ export function bulkImportLegacyCsv(
   uid: string,
   bcvRate: number,
   includeIncomes: boolean
-): { clientsCreated: number; clientsUpdated: number; paymentsCreated: number } {
+): {
+  clientsCreated: number;
+  clientsUpdated: number;
+  paymentsCreated: number;
+  clientIdMap: Record<string, string>;
+} {
   const safeRate = safeNum(bcvRate, 949.22, 0.01, 10_000_000);
   const now = new Date().toISOString();
 
@@ -1082,7 +1290,7 @@ export function bulkImportLegacyCsv(
       const clientKey = cleanStr(p.clientKey, 200);
       const clientId =
         cleanStr(p.existingClientId, 120) || clientIdMap.get(clientKey) || makeId('cli');
-      const cedula = clientCedulaMap.get(clientKey) || 'P-0000000';
+      const cedula = cleanStr(p.cedula, 24).toUpperCase() || clientCedulaMap.get(clientKey) || 'P-0000000';
       const amountUsd = safeNum(p.amountUsd, 0, 0, 10_000_000);
       const amountBs = Number((amountUsd * safeRate).toFixed(2));
       const paymentDate = safeDateIso(p.paymentDate);
@@ -1136,7 +1344,12 @@ export function bulkImportLegacyCsv(
       }
     }
 
-    return { clientsCreated, clientsUpdated, paymentsCreated };
+    return {
+      clientsCreated,
+      clientsUpdated,
+      paymentsCreated,
+      clientIdMap: Object.fromEntries(clientIdMap.entries()),
+    };
   });
 
   return tx();

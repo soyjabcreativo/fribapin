@@ -337,18 +337,35 @@ export async function removeClient(clientId: string): Promise<void> {
   }
 }
 
+function ensureMinLenStr(val: unknown, maxLen: number, minLen: number, fallback: string): string {
+  const s = sanitizeStr(val, maxLen);
+  return s.length >= minLen ? s : fallback;
+}
+
+function ensureIsoDateStr(val: unknown, fallback?: string): string {
+  const s = String(val ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return fallback !== undefined ? fallback : todayIso();
+}
+
 export async function batchImportClients(
   rows: ParsedClientImportRow[],
   uid: string,
   onProgress?: (done: number, total: number) => void
 ): Promise<number> {
   if (demoModeActive) {
-    const res = await apiRequest<{ imported: number }>('/api/db/clients/import', {
-      method: 'POST',
-      body: JSON.stringify({ rows }),
-    });
-    onProgress?.(res.imported, rows.length);
-    return res.imported;
+    const SQLITE_CHUNK = 300;
+    let importedTotal = 0;
+    for (let i = 0; i < rows.length; i += SQLITE_CHUNK) {
+      const chunk = rows.slice(i, i + SQLITE_CHUNK);
+      const res = await apiRequest<{ imported: number }>('/api/db/clients/import', {
+        method: 'POST',
+        body: JSON.stringify({ rows: chunk }),
+      });
+      importedTotal += res.imported;
+      onProgress?.(Math.min(i + chunk.length, rows.length), rows.length);
+    }
+    return importedTotal;
   }
   const CHUNK_SIZE = 350;
   let imported = 0;
@@ -357,24 +374,26 @@ export async function batchImportClients(
     const batch = writeBatch(db);
     chunk.forEach((row) => {
       const ref = doc(collection(db, 'clients'));
+      const cutoffDate = ensureIsoDateStr(row.cutoffDate);
+      const installationDate = ensureIsoDateStr(row.installationDate);
       batch.set(ref, {
-        firstName: sanitizeStr(row.firstName, 80),
-        lastName: sanitizeStr(row.lastName, 80),
-        cedula: sanitizeStr(row.cedula, 24).toUpperCase(),
-        address: sanitizeStr(row.address, 240),
+        firstName: ensureMinLenStr(row.firstName, 80, 1, 'Cliente'),
+        lastName: ensureMinLenStr(row.lastName, 80, 1, 'Cliente'),
+        cedula: ensureMinLenStr(String(row.cedula || '').toUpperCase(), 24, 4, 'P-0000000'),
+        address: ensureMinLenStr(row.address, 240, 2, 'Delta Amacuro'),
         state: sanitizeStr(row.state || 'Delta Amacuro', 80),
         municipality: sanitizeStr(row.municipality || '', 80),
         city: sanitizeStr(row.city || '', 80),
         parish: sanitizeStr(row.parish || '', 100),
         sector: sanitizeStr(row.sector || '', 100),
         zone: sanitizeStr(row.zone || row.sector || '', 100),
-        phone: sanitizeStr(row.phone, 32),
+        phone: ensureMinLenStr(row.phone, 32, 5, '0000-0000000'),
         email: sanitizeStr(row.email, 140),
-        planName: sanitizeStr(row.planName, 80),
+        planName: ensureMinLenStr(row.planName, 80, 1, 'Fibra Hogar'),
         planSpeedMbps: Math.max(0, Number(row.planSpeedMbps) || 0),
         monthlyFeeUsd: Math.max(0, Number(row.monthlyFeeUsd) || 0),
-        installationDate: row.installationDate,
-        cutoffDate: row.cutoffDate,
+        installationDate,
+        cutoffDate,
         status: row.status,
         lastPaymentDate: '',
         createdBy: uid,
@@ -408,22 +427,101 @@ export async function batchImportLegacyCsv(
     (includeIncomes ? data.payments.length : 0);
 
   if (demoModeActive) {
-    const res = await apiRequest<{
-      clientsCreated: number;
-      clientsUpdated: number;
-      paymentsCreated: number;
-    }>('/api/db/clients/import-legacy', {
-      method: 'POST',
-      body: JSON.stringify({
-        newClients: data.newClients,
-        existingMatches: data.existingMatches,
-        payments: data.payments,
-        bcvRate: safeRate,
-        includeIncomes,
-      }),
+    // Chunk requests so large CSVs stay well below serverless 4.5MB limits and report progress
+    const CLIENT_CHUNK = 250;
+    const PAYMENT_CHUNK = 300;
+    let clientsCreated = 0;
+    let clientsUpdated = 0;
+    let paymentsCreated = 0;
+    let doneOps = 0;
+    const resolvedClientIds: Record<string, string> = {};
+    const resolvedCedulas: Record<string, string> = {};
+
+    data.existingMatches.forEach((m) => {
+      if (m.clientKey && m.existingClientId) {
+        resolvedClientIds[m.clientKey] = m.existingClientId;
+        resolvedCedulas[m.clientKey] = m.cedula || 'P-0000000';
+      }
     });
-    onProgress?.(totalOps, totalOps);
-    return res;
+    data.newClients.forEach((c) => {
+      if (c.clientKey) {
+        resolvedCedulas[c.clientKey] = c.cedula || 'P-0000000';
+      }
+    });
+
+    for (let i = 0; i < data.newClients.length; i += CLIENT_CHUNK) {
+      const slice = data.newClients.slice(i, i + CLIENT_CHUNK);
+      const res = await apiRequest<{
+        clientsCreated: number;
+        clientsUpdated: number;
+        paymentsCreated: number;
+        clientIdMap?: Record<string, string>;
+      }>('/api/db/clients/import-legacy', {
+        method: 'POST',
+        body: JSON.stringify({
+          newClients: slice,
+          existingMatches: [],
+          payments: [],
+          bcvRate: safeRate,
+          includeIncomes: false,
+        }),
+      });
+      clientsCreated += res.clientsCreated;
+      if (res.clientIdMap) {
+        Object.assign(resolvedClientIds, res.clientIdMap);
+      }
+      doneOps += slice.length;
+      onProgress?.(doneOps, Math.max(1, totalOps));
+    }
+
+    for (let i = 0; i < data.existingMatches.length; i += CLIENT_CHUNK) {
+      const slice = data.existingMatches.slice(i, i + CLIENT_CHUNK);
+      const res = await apiRequest<{
+        clientsCreated: number;
+        clientsUpdated: number;
+        paymentsCreated: number;
+      }>('/api/db/clients/import-legacy', {
+        method: 'POST',
+        body: JSON.stringify({
+          newClients: [],
+          existingMatches: slice,
+          payments: [],
+          bcvRate: safeRate,
+          includeIncomes: false,
+        }),
+      });
+      clientsUpdated += res.clientsUpdated;
+      doneOps += slice.length;
+      onProgress?.(doneOps, Math.max(1, totalOps));
+    }
+
+    for (let i = 0; i < data.payments.length; i += PAYMENT_CHUNK) {
+      const slice = data.payments.slice(i, i + PAYMENT_CHUNK).map((p) => ({
+        ...p,
+        existingClientId: p.existingClientId || resolvedClientIds[p.clientKey] || undefined,
+        cedula: resolvedCedulas[p.clientKey] || 'P-0000000',
+      }));
+      const res = await apiRequest<{
+        clientsCreated: number;
+        clientsUpdated: number;
+        paymentsCreated: number;
+      }>('/api/db/clients/import-legacy', {
+        method: 'POST',
+        body: JSON.stringify({
+          newClients: [],
+          existingMatches: [],
+          payments: slice,
+          bcvRate: safeRate,
+          includeIncomes,
+        }),
+      });
+      paymentsCreated += res.paymentsCreated;
+      doneOps += slice.length * (includeIncomes ? 2 : 1);
+      onProgress?.(doneOps, Math.max(1, totalOps));
+    }
+
+    onProgress?.(Math.max(1, totalOps), Math.max(1, totalOps));
+    return { clientsCreated, clientsUpdated, paymentsCreated };
   }
 
   // Firestore mode: pre-generate client document refs so payments point to real IDs
@@ -434,29 +532,30 @@ export async function batchImportLegacyCsv(
 
   data.newClients.forEach((c) => {
     const ref = doc(collection(db, 'clients'));
+    const safeCedula = ensureMinLenStr(String(c.cedula || '').toUpperCase(), 24, 4, 'P-0000000');
     clientIdMap.set(c.clientKey, ref.id);
-    clientCedulaMap.set(c.clientKey, c.cedula);
+    clientCedulaMap.set(c.clientKey, safeCedula);
     operations.push((batch) => {
       batch.set(ref, {
-        firstName: sanitizeStr(c.firstName, 80) || 'Cliente',
-        lastName: sanitizeStr(c.lastName, 80) || 'Cliente',
-        cedula: sanitizeStr(c.cedula, 24).toUpperCase(),
-        address: sanitizeStr(c.address, 240) || 'Delta Amacuro',
+        firstName: ensureMinLenStr(c.firstName, 80, 1, 'Cliente'),
+        lastName: ensureMinLenStr(c.lastName, 80, 1, 'Cliente'),
+        cedula: safeCedula,
+        address: ensureMinLenStr(c.address, 240, 2, 'Delta Amacuro'),
         state: 'Delta Amacuro',
         municipality: 'Tucupita',
         city: 'Tucupita',
         parish: '',
         sector: sanitizeStr(c.sector, 100),
         zone: sanitizeStr(c.sector, 100),
-        phone: sanitizeStr(c.phone, 32) || '0000-0000000',
+        phone: ensureMinLenStr(c.phone, 32, 5, '0000-0000000'),
         email: '',
-        planName: sanitizeStr(c.planName, 80) || 'Fibra Hogar',
+        planName: ensureMinLenStr(c.planName, 80, 1, 'Fibra Hogar'),
         planSpeedMbps: Math.max(0, Number(c.planSpeedMbps) || 0),
         monthlyFeeUsd: Math.max(0, Number(c.monthlyFeeUsd) || 0),
-        installationDate: c.installationDate,
-        cutoffDate: c.cutoffDate,
+        installationDate: ensureIsoDateStr(c.installationDate),
+        cutoffDate: ensureIsoDateStr(c.cutoffDate),
         status: c.status,
-        lastPaymentDate: sanitizeStr(c.lastPaymentDate, 20),
+        lastPaymentDate: ensureIsoDateStr(c.lastPaymentDate, ''),
         createdBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -466,12 +565,13 @@ export async function batchImportLegacyCsv(
 
   data.existingMatches.forEach((m) => {
     if (!m.existingClientId) return;
+    const safeCedula = ensureMinLenStr(String(m.cedula || '').toUpperCase(), 24, 4, 'P-0000000');
     clientIdMap.set(m.clientKey, m.existingClientId);
-    clientCedulaMap.set(m.clientKey, m.cedula);
+    clientCedulaMap.set(m.clientKey, safeCedula);
     operations.push((batch) => {
       batch.update(doc(db, 'clients', m.existingClientId!), {
-        cutoffDate: m.cutoffDate,
-        lastPaymentDate: sanitizeStr(m.lastPaymentDate, 20),
+        cutoffDate: ensureIsoDateStr(m.cutoffDate),
+        lastPaymentDate: ensureIsoDateStr(m.lastPaymentDate, ''),
         status: m.status,
         updatedAt: serverTimestamp(),
       });
@@ -481,24 +581,29 @@ export async function batchImportLegacyCsv(
   data.payments.forEach((p) => {
     const clientId = p.existingClientId || clientIdMap.get(p.clientKey);
     if (!clientId) return;
-    const cedula = clientCedulaMap.get(p.clientKey) || 'P-0000000';
-    const amountBs = Math.max(0, Number((p.amountUsd * safeRate).toFixed(2)));
+    const cedula = ensureMinLenStr(clientCedulaMap.get(p.clientKey), 24, 4, 'P-0000000');
+    const paymentDate = ensureIsoDateStr(p.paymentDate);
+    const safeAmountUsd = Math.max(0, Number((Number(p.amountUsd) || 0).toFixed(2)));
+    const amountBs = Math.max(0, Number((safeAmountUsd * safeRate).toFixed(2)));
     const paymentRef = doc(collection(db, 'payments'));
+    const safeRef = ensureMinLenStr(p.reference, 40, 4, `MIG-${paymentDate.replace(/-/g, '')}`);
+    const safeMonth = ensureMinLenStr(p.monthCovered, 40, 1, 'Mensualidad');
+    const safeClientName = ensureMinLenStr(p.fullName, 160, 1, 'Cliente');
 
     operations.push((batch) => {
       batch.set(paymentRef, {
         clientId,
-        clientName: sanitizeStr(p.fullName, 160) || 'Cliente',
-        cedula: sanitizeStr(cedula, 24),
-        reference: sanitizeStr(p.reference, 40) || `MIG-${p.paymentDate.replace(/-/g, '')}`,
+        clientName: safeClientName,
+        cedula,
+        reference: safeRef,
         originBank: sanitizeStr(p.rawMethod || 'Sistema anterior', 80),
         payerPhone: sanitizeStr(p.phone, 32),
-        payerCedula: sanitizeStr(cedula, 24),
+        payerCedula: cedula,
         amountBs,
-        amountUsd: Math.max(0, Number(p.amountUsd.toFixed(2))),
+        amountUsd: safeAmountUsd,
         bcvRate: safeRate,
-        paymentDate: p.paymentDate,
-        monthCovered: sanitizeStr(p.monthCovered, 40) || 'Mensualidad',
+        paymentDate,
+        monthCovered: safeMonth,
         method: p.method,
         status: 'confirmado',
         bdvResponseCode: 'CSV',
@@ -514,15 +619,15 @@ export async function batchImportLegacyCsv(
       const incomeRef = doc(collection(db, 'incomes'));
       operations.push((batch) => {
         batch.set(incomeRef, {
-          description: sanitizeStr(`Mensualidad ${p.monthCovered} — ${p.fullName}`, 200),
+          description: ensureMinLenStr(`Mensualidad ${safeMonth} — ${safeClientName}`, 200, 1, 'Mensualidad CSV'),
           category: 'mensualidad',
-          amountUsd: Math.max(0, Number(p.amountUsd.toFixed(2))),
+          amountUsd: safeAmountUsd,
           amountBs,
           bcvRate: safeRate,
-          date: p.paymentDate,
+          date: paymentDate,
           paymentId: paymentRef.id,
-          clientName: sanitizeStr(p.fullName, 160),
-          method: p.method,
+          clientName: safeClientName,
+          method: ensureMinLenStr(p.method, 40, 1, 'efectivo_usd'),
           createdBy: uid,
           createdAt: serverTimestamp(),
         });

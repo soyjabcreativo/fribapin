@@ -73,6 +73,7 @@ export function SettingsView({
   const [cleaning, setCleaning] = useState(false);
 
   const [dbStats, setDbStats] = useState<SqliteDbStats | null>(null);
+  const [dbError, setDbError] = useState<string | null>(null);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [migrating, setMigrating] = useState(false);
   const [localSummary, setLocalSummary] = useState(() => getLocalMigrationSummary());
@@ -81,12 +82,18 @@ export function SettingsView({
   useEffect(() => {
     if (!sqliteActive) return;
     let active = true;
+    setDbError(null);
     fetchSqliteStatus()
       .then((stats) => {
-        if (active) setDbStats(stats);
+        if (active) {
+          setDbStats(stats);
+          setDbError(null);
+        }
       })
-      .catch(() => {
-        // Ignore transient status error
+      .catch((err) => {
+        if (active) {
+          setDbError(err instanceof Error ? err.message : 'No se pudo consultar SQLite.');
+        }
       });
     return () => {
       active = false;
@@ -285,6 +292,12 @@ export function SettingsView({
               </p>
             </div>
           </div>
+
+          {dbError && (
+            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
+              Error conectando con SQLite: {dbError}
+            </p>
+          )}
 
           {dbStats?.ephemeral && (
             <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">

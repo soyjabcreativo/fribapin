@@ -401,11 +401,37 @@ interface AuthedRequest extends Request {
   sessionToken?: string;
 }
 
+function isSameOriginOrCustomHeader(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return true;
+  }
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    return true;
+  }
+  if (req.headers['x-requested-with']) {
+    return true;
+  }
+  const origin = String(req.headers.origin || '');
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
+}
+
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!isSameOriginOrCustomHeader(req)) {
+    res.status(403).json({ error: 'Solicitud de origen no autorizado.' });
+    return;
+  }
   const token = extractSessionToken(req);
   const user = getSessionUser(token);
   if (!user) {
-    res.status(401).json({ error: 'Sesión no válida o expirada.' });
+    res.status(401).json({ error: 'Sesión SQLite no válida o expirada. Inicia sesión nuevamente.' });
     return;
   }
   req.sessionUser = user;
@@ -799,6 +825,28 @@ export function createApiApp(): express.Express {
     const sectores = Array.from(combined).slice(0, 40);
     sectorsCache.set(cacheKey, { ts: Date.now(), sectores });
     res.json({ sectores, source: 'OpenStreetMap + Catálogo Delta Amacuro' });
+  });
+
+  // Global JSON error handler (prevents HTML 413/500 responses from Express/SQLite)
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const errObj = err as { status?: number; type?: string; message?: string };
+    if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+      res.status(413).json({ error: 'El lote enviado es demasiado grande para una sola petición.' });
+      return;
+    }
+    if (errObj?.type === 'entity.parse.failed' || errObj?.status === 400) {
+      res.status(400).json({ error: 'Formato JSON inválido en la solicitud.' });
+      return;
+    }
+    const status = typeof errObj?.status === 'number' && errObj.status >= 400 ? errObj.status : 500;
+    const message =
+      status < 500 && errObj?.message
+        ? errObj.message
+        : errObj?.message
+        ? `Error interno en SQLite: ${errObj.message}`
+        : 'Error interno procesando la base de datos SQLite.';
+    console.error('[API/SQLite Error]', errObj?.message || err);
+    res.status(status).json({ error: message });
   });
 
   return app;

@@ -5,7 +5,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "server/**"
+      "includeFiles": "{server/**,node_modules/better-sqlite3/**}"
     }
   },
   "rewrites": [
