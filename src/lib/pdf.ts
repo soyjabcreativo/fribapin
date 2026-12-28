@@ -161,22 +161,22 @@ export function exportClientsToPdf(clients: ClientRecord[]): void {
   autoTable(doc, {
     startY: 28,
     head: [
-      ['Nombre y Apellido', 'Cédula', 'Teléfono', 'Dirección', 'Plan', 'Tarifa', 'Instalación', 'Corte', 'Estado'],
+      ['Nombre y Apellido', 'Cédula', 'Teléfono', 'Municipio / Parroquia / Sector', 'Dirección', 'Plan', 'Tarifa', 'Corte', 'Estado'],
     ],
     body: clients.map((c) => [
       `${c.firstName} ${c.lastName}`,
       c.cedula,
       c.phone,
+      [c.municipality, c.parish, c.sector || c.zone].filter(Boolean).join(' · ') || 'Delta Amacuro',
       c.address,
       c.planName,
       formatUsd(c.monthlyFeeUsd),
-      formatDateShort(c.installationDate),
       formatDateShort(c.cutoffDate),
       CLIENT_STATUS_LABELS[c.status],
     ]),
     theme: 'striped',
-    headStyles: { fillColor: BRAND_RGB, textColor: 255, fontSize: 7.5 },
-    bodyStyles: { fontSize: 7, textColor: INK_RGB },
+    headStyles: { fillColor: BRAND_RGB, textColor: 255, fontSize: 7.2 },
+    bodyStyles: { fontSize: 6.8, textColor: INK_RGB },
     margin: { left: 10, right: 10 },
   });
 

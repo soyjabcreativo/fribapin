@@ -30,11 +30,13 @@ import {
   db,
   handleFirestoreError,
 } from './firebase';
-import { addOneMonth, currentMonthLabel, sanitizeStr, todayIso } from './format';
-import type { ParsedClientImportRow } from './excel';
+import { addOneMonth, computeClientStatus, currentMonthLabel, sanitizeStr, todayIso } from './format';
+import type { LegacyCsvImportResult, ParsedClientImportRow } from './excel';
 import {
+  clearDemoDatabase,
   demoUid,
   extendClientCutoffDemo,
+  isSeededRecordId,
   loadDemoDb,
   resetDemoDb,
   saveDemoDb,
@@ -53,7 +55,7 @@ export function isDemoMode(): boolean {
 export const DEFAULT_SETTINGS: CompanySettings = {
   companyName: 'Fibrapin',
   rif: 'J-50123456-7',
-  bcvRate: 54.5,
+  bcvRate: 949.22,
   billingDayGrace: 5,
   bdvDemoMode: true,
   bdvMerchantCode: 'FIBRAPIN-DEMO-001',
@@ -146,7 +148,7 @@ export async function saveSettings(settings: CompanySettings): Promise<void> {
     await setDoc(doc(db, 'settings', 'general'), {
       companyName: sanitizeStr(settings.companyName, 80) || 'Fibrapin',
       rif: sanitizeStr(settings.rif, 30),
-      bcvRate: Math.max(0.01, Number(settings.bcvRate) || 54.5),
+      bcvRate: Math.max(0.01, Number(settings.bcvRate) || 949.22),
       billingDayGrace: Math.min(31, Math.max(0, Math.round(Number(settings.billingDayGrace) || 5))),
       bdvDemoMode: Boolean(settings.bdvDemoMode),
       bdvMerchantCode: sanitizeStr(settings.bdvMerchantCode, 40),
@@ -221,9 +223,13 @@ export async function savePlan(plan: Omit<InternetPlan, 'id'>, existingId?: stri
   }
 }
 
-export async function fetchClients(maxCount = 2000): Promise<ClientRecord[]> {
+export async function fetchClients(maxCount = 3000): Promise<ClientRecord[]> {
   if (demoModeActive) {
-    return [...loadDemoDb().clients]
+    return loadDemoDb()
+      .clients.map((c) => ({
+        ...c,
+        status: computeClientStatus(c.cutoffDate, c.status),
+      }))
       .sort((a, b) => a.cutoffDate.localeCompare(b.cutoffDate))
       .slice(0, maxCount);
   }
@@ -232,12 +238,19 @@ export async function fetchClients(maxCount = 2000): Promise<ClientRecord[]> {
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
+      const cutoffDate = String(data.cutoffDate || todayIso());
+      const rawStatus = (data.status as ClientRecord['status']) || 'activo';
       return {
         id: d.id,
         firstName: String(data.firstName || ''),
         lastName: String(data.lastName || ''),
         cedula: String(data.cedula || ''),
         address: String(data.address || ''),
+        state: String(data.state || 'Delta Amacuro'),
+        municipality: String(data.municipality || ''),
+        city: String(data.city || ''),
+        parish: String(data.parish || ''),
+        sector: String(data.sector || ''),
         zone: String(data.zone || ''),
         phone: String(data.phone || ''),
         email: String(data.email || ''),
@@ -245,8 +258,8 @@ export async function fetchClients(maxCount = 2000): Promise<ClientRecord[]> {
         planSpeedMbps: Number(data.planSpeedMbps) || 0,
         monthlyFeeUsd: Number(data.monthlyFeeUsd) || 0,
         installationDate: String(data.installationDate || todayIso()),
-        cutoffDate: String(data.cutoffDate || todayIso()),
-        status: (data.status as ClientRecord['status']) || 'activo',
+        cutoffDate,
+        status: computeClientStatus(cutoffDate, rawStatus),
         lastPaymentDate: String(data.lastPaymentDate || ''),
         createdBy: String(data.createdBy || ''),
       };
@@ -270,7 +283,12 @@ export async function saveClient(
       lastName: sanitizeStr(payload.lastName, 80),
       cedula: sanitizeStr(payload.cedula, 24).toUpperCase(),
       address: sanitizeStr(payload.address, 240),
-      zone: sanitizeStr(payload.zone, 100),
+      state: sanitizeStr(payload.state || 'Delta Amacuro', 80),
+      municipality: sanitizeStr(payload.municipality || '', 80),
+      city: sanitizeStr(payload.city || '', 80),
+      parish: sanitizeStr(payload.parish || '', 100),
+      sector: sanitizeStr(payload.sector || '', 100),
+      zone: sanitizeStr(payload.zone || payload.sector || '', 100),
       phone: sanitizeStr(payload.phone, 32),
       email: sanitizeStr(payload.email, 140),
       planName: sanitizeStr(payload.planName, 80),
@@ -296,7 +314,12 @@ export async function saveClient(
       lastName: sanitizeStr(payload.lastName, 80),
       cedula: sanitizeStr(payload.cedula, 24).toUpperCase(),
       address: sanitizeStr(payload.address, 240),
-      zone: sanitizeStr(payload.zone, 100),
+      state: sanitizeStr(payload.state || 'Delta Amacuro', 80),
+      municipality: sanitizeStr(payload.municipality || '', 80),
+      city: sanitizeStr(payload.city || '', 80),
+      parish: sanitizeStr(payload.parish || '', 100),
+      sector: sanitizeStr(payload.sector || '', 100),
+      zone: sanitizeStr(payload.zone || payload.sector || '', 100),
       phone: sanitizeStr(payload.phone, 32),
       email: sanitizeStr(payload.email, 140),
       planName: sanitizeStr(payload.planName, 80),
@@ -354,7 +377,12 @@ export async function batchImportClients(
         lastName: sanitizeStr(row.lastName, 80),
         cedula: sanitizeStr(row.cedula, 24).toUpperCase(),
         address: sanitizeStr(row.address, 240),
-        zone: sanitizeStr(row.zone, 100),
+        state: sanitizeStr(row.state || 'Delta Amacuro', 80),
+        municipality: sanitizeStr(row.municipality || '', 80),
+        city: sanitizeStr(row.city || '', 80),
+        parish: sanitizeStr(row.parish || '', 100),
+        sector: sanitizeStr(row.sector || '', 100),
+        zone: sanitizeStr(row.zone || row.sector || '', 100),
         phone: sanitizeStr(row.phone, 32),
         email: sanitizeStr(row.email, 140),
         planName: sanitizeStr(row.planName, 80),
@@ -383,7 +411,12 @@ export async function batchImportClients(
         lastName: sanitizeStr(row.lastName, 80),
         cedula: sanitizeStr(row.cedula, 24).toUpperCase(),
         address: sanitizeStr(row.address, 240),
-        zone: sanitizeStr(row.zone, 100),
+        state: sanitizeStr(row.state || 'Delta Amacuro', 80),
+        municipality: sanitizeStr(row.municipality || '', 80),
+        city: sanitizeStr(row.city || '', 80),
+        parish: sanitizeStr(row.parish || '', 100),
+        sector: sanitizeStr(row.sector || '', 100),
+        zone: sanitizeStr(row.zone || row.sector || '', 100),
         phone: sanitizeStr(row.phone, 32),
         email: sanitizeStr(row.email, 140),
         planName: sanitizeStr(row.planName, 80),
@@ -407,6 +440,252 @@ export async function batchImportClients(
     }
   }
   return imported;
+}
+
+export async function batchImportLegacyCsv(
+  data: LegacyCsvImportResult,
+  uid: string,
+  bcvRate: number,
+  includeIncomes: boolean,
+  onProgress?: (done: number, total: number) => void
+): Promise<{ clientsCreated: number; clientsUpdated: number; paymentsCreated: number }> {
+  const safeRate = Math.max(0.01, Number(bcvRate) || 949.22);
+  const totalOps =
+    data.newClients.length +
+    data.existingMatches.length +
+    data.payments.length +
+    (includeIncomes ? data.payments.length : 0);
+
+  if (demoModeActive) {
+    const ddb = loadDemoDb();
+    const clientIdMap = new Map<string, string>();
+    const clientCedulaMap = new Map<string, string>();
+
+    data.newClients.forEach((c) => {
+      const id = demoUid('demo_cli');
+      clientIdMap.set(c.clientKey, id);
+      clientCedulaMap.set(c.clientKey, c.cedula);
+      ddb.clients.unshift({
+        id,
+        firstName: sanitizeStr(c.firstName, 80),
+        lastName: sanitizeStr(c.lastName, 80),
+        cedula: sanitizeStr(c.cedula, 24).toUpperCase(),
+        address: sanitizeStr(c.address, 240),
+        state: 'Delta Amacuro',
+        municipality: 'Tucupita',
+        city: 'Tucupita',
+        parish: '',
+        sector: sanitizeStr(c.sector, 100),
+        zone: sanitizeStr(c.sector, 100),
+        phone: sanitizeStr(c.phone, 32),
+        email: '',
+        planName: sanitizeStr(c.planName, 80),
+        planSpeedMbps: Math.max(0, Number(c.planSpeedMbps) || 0),
+        monthlyFeeUsd: Math.max(0, Number(c.monthlyFeeUsd) || 0),
+        installationDate: c.installationDate,
+        cutoffDate: c.cutoffDate,
+        status: c.status,
+        lastPaymentDate: c.lastPaymentDate,
+        createdBy: uid,
+      });
+    });
+
+    data.existingMatches.forEach((m) => {
+      if (!m.existingClientId) return;
+      clientIdMap.set(m.clientKey, m.existingClientId);
+      clientCedulaMap.set(m.clientKey, m.cedula);
+      ddb.clients = ddb.clients.map((c) =>
+        c.id === m.existingClientId
+          ? {
+              ...c,
+              cutoffDate: m.cutoffDate,
+              lastPaymentDate: m.lastPaymentDate,
+              status: m.status,
+              sector: c.sector || m.sector,
+              zone: c.zone || m.sector,
+            }
+          : c
+      );
+    });
+
+    data.payments.forEach((p) => {
+      const clientId = p.existingClientId || clientIdMap.get(p.clientKey) || demoUid('demo_cli');
+      const cedula = clientCedulaMap.get(p.clientKey) || 'P-0000000';
+      const amountBs = Number((p.amountUsd * safeRate).toFixed(2));
+      const paymentId = demoUid('demo_pay');
+      ddb.payments.unshift({
+        id: paymentId,
+        clientId,
+        clientName: sanitizeStr(p.fullName, 160),
+        cedula: sanitizeStr(cedula, 24),
+        reference: sanitizeStr(p.reference, 40),
+        originBank: p.method === 'pago_movil_bdv' || p.method === 'transferencia_bdv' ? 'Sistema anterior (CSV)' : '',
+        payerPhone: sanitizeStr(p.phone, 32),
+        payerCedula: sanitizeStr(cedula, 24),
+        amountBs,
+        amountUsd: p.amountUsd,
+        bcvRate: safeRate,
+        paymentDate: p.paymentDate,
+        monthCovered: sanitizeStr(p.monthCovered, 40),
+        method: p.method,
+        status: 'confirmado',
+        bdvResponseCode: 'CSV',
+        bdvConciliationId: '',
+        bdvMode: 'demo',
+        notes: sanitizeStr(`Importado CSV anterior · ${p.rawMethod}`, 240),
+        createdBy: uid,
+      });
+
+      if (includeIncomes) {
+        ddb.incomes.unshift({
+          id: demoUid('demo_inc'),
+          description: sanitizeStr(`Mensualidad ${p.monthCovered} — ${p.fullName}`, 200),
+          category: 'mensualidad',
+          amountUsd: p.amountUsd,
+          amountBs,
+          bcvRate: safeRate,
+          date: p.paymentDate,
+          paymentId,
+          clientName: sanitizeStr(p.fullName, 160),
+          method: p.method,
+          createdBy: uid,
+        });
+      }
+    });
+
+    saveDemoDb(ddb);
+    onProgress?.(totalOps, totalOps);
+    return {
+      clientsCreated: data.newClients.length,
+      clientsUpdated: data.existingMatches.length,
+      paymentsCreated: data.payments.length,
+    };
+  }
+
+  // Firestore mode: pre-generate client document refs so payments point to real IDs
+  const clientIdMap = new Map<string, string>();
+  const clientCedulaMap = new Map<string, string>();
+
+  const operations: ((batch: ReturnType<typeof writeBatch>) => void)[] = [];
+
+  data.newClients.forEach((c) => {
+    const ref = doc(collection(db, 'clients'));
+    clientIdMap.set(c.clientKey, ref.id);
+    clientCedulaMap.set(c.clientKey, c.cedula);
+    operations.push((batch) => {
+      batch.set(ref, {
+        firstName: sanitizeStr(c.firstName, 80) || 'Cliente',
+        lastName: sanitizeStr(c.lastName, 80) || 'Cliente',
+        cedula: sanitizeStr(c.cedula, 24).toUpperCase(),
+        address: sanitizeStr(c.address, 240) || 'Delta Amacuro',
+        state: 'Delta Amacuro',
+        municipality: 'Tucupita',
+        city: 'Tucupita',
+        parish: '',
+        sector: sanitizeStr(c.sector, 100),
+        zone: sanitizeStr(c.sector, 100),
+        phone: sanitizeStr(c.phone, 32) || '0000-0000000',
+        email: '',
+        planName: sanitizeStr(c.planName, 80) || 'Fibra Hogar',
+        planSpeedMbps: Math.max(0, Number(c.planSpeedMbps) || 0),
+        monthlyFeeUsd: Math.max(0, Number(c.monthlyFeeUsd) || 0),
+        installationDate: c.installationDate,
+        cutoffDate: c.cutoffDate,
+        status: c.status,
+        lastPaymentDate: sanitizeStr(c.lastPaymentDate, 20),
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  });
+
+  data.existingMatches.forEach((m) => {
+    if (!m.existingClientId) return;
+    clientIdMap.set(m.clientKey, m.existingClientId);
+    clientCedulaMap.set(m.clientKey, m.cedula);
+    operations.push((batch) => {
+      batch.update(doc(db, 'clients', m.existingClientId!), {
+        cutoffDate: m.cutoffDate,
+        lastPaymentDate: sanitizeStr(m.lastPaymentDate, 20),
+        status: m.status,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  });
+
+  data.payments.forEach((p) => {
+    const clientId = p.existingClientId || clientIdMap.get(p.clientKey);
+    if (!clientId) return;
+    const cedula = clientCedulaMap.get(p.clientKey) || 'P-0000000';
+    const amountBs = Math.max(0, Number((p.amountUsd * safeRate).toFixed(2)));
+    const paymentRef = doc(collection(db, 'payments'));
+
+    operations.push((batch) => {
+      batch.set(paymentRef, {
+        clientId,
+        clientName: sanitizeStr(p.fullName, 160) || 'Cliente',
+        cedula: sanitizeStr(cedula, 24),
+        reference: sanitizeStr(p.reference, 40) || `MIG-${p.paymentDate.replace(/-/g, '')}`,
+        originBank: sanitizeStr(p.rawMethod || 'Sistema anterior', 80),
+        payerPhone: sanitizeStr(p.phone, 32),
+        payerCedula: sanitizeStr(cedula, 24),
+        amountBs,
+        amountUsd: Math.max(0, Number(p.amountUsd.toFixed(2))),
+        bcvRate: safeRate,
+        paymentDate: p.paymentDate,
+        monthCovered: sanitizeStr(p.monthCovered, 40) || 'Mensualidad',
+        method: p.method,
+        status: 'confirmado',
+        bdvResponseCode: 'CSV',
+        bdvConciliationId: '',
+        bdvMode: 'demo',
+        notes: sanitizeStr(`Importado CSV anterior · ${p.rawMethod}`, 240),
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    if (includeIncomes) {
+      const incomeRef = doc(collection(db, 'incomes'));
+      operations.push((batch) => {
+        batch.set(incomeRef, {
+          description: sanitizeStr(`Mensualidad ${p.monthCovered} — ${p.fullName}`, 200),
+          category: 'mensualidad',
+          amountUsd: Math.max(0, Number(p.amountUsd.toFixed(2))),
+          amountBs,
+          bcvRate: safeRate,
+          date: p.paymentDate,
+          paymentId: paymentRef.id,
+          clientName: sanitizeStr(p.fullName, 160),
+          method: p.method,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+        });
+      });
+    }
+  });
+
+  const CHUNK_SIZE = 350;
+  let done = 0;
+  for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+    const slice = operations.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    slice.forEach((fn) => fn(batch));
+    try {
+      await batch.commit();
+      done += slice.length;
+      onProgress?.(done, operations.length);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'clients/payments/incomes');
+    }
+  }
+
+  return {
+    clientsCreated: data.newClients.length,
+    clientsUpdated: data.existingMatches.length,
+    paymentsCreated: data.payments.length,
+  };
 }
 
 export async function fetchPayments(maxCount = 300): Promise<PaymentRecord[]> {
@@ -1059,14 +1338,14 @@ export async function seedDemoDataset(uid: string, bcvRate: number): Promise<voi
     };
 
     const clientsSeed = [
-      { firstName: 'Alejandro', lastName: 'Rojas', cedula: 'V-18452310', address: 'Av. Principal Los Ruices, Qta. Miraflores', zone: 'Los Ruices', phone: '0414-2390145', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-180), cutoffDate: fmt(18), status: 'activo', lastPaymentDate: fmt(-12) },
-      { firstName: 'Valentina', lastName: 'Salazar', cedula: 'V-24819022', address: 'Urb. El Bosque, Res. Alamo Piso 3', zone: 'El Bosque', phone: '0424-8821930', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-120), cutoffDate: fmt(3), status: 'por_vencer', lastPaymentDate: fmt(-27) },
-      { firstName: 'Luis', lastName: 'Herrera', cedula: 'V-15203891', address: 'Calle Comercio Local 12, Casco Central', zone: 'Centro', phone: '0412-5598123', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-240), cutoffDate: fmt(21), status: 'activo', lastPaymentDate: fmt(-9) },
-      { firstName: 'Gabriela', lastName: 'Méndez', cedula: 'V-20912405', address: 'Sector La Floresta, Calle 5 Casa 19', zone: 'La Floresta', phone: '0416-7412980', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-95), cutoffDate: fmt(-4), status: 'suspendido', lastPaymentDate: fmt(-34) },
-      { firstName: 'José', lastName: 'Castillo', cedula: 'V-13984220', address: 'Urb. San José, Manzana D Casa 7', zone: 'San José', phone: '0414-3918821', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-60), cutoffDate: fmt(14), status: 'activo', lastPaymentDate: fmt(-16) },
-      { firstName: 'Mariana', lastName: 'Paredes', cedula: 'V-27410985', address: 'Av. Las Américas, Torre Sur Apto 9A', zone: 'Las Américas', phone: '0424-6120933', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-145), cutoffDate: fmt(2), status: 'por_vencer', lastPaymentDate: fmt(-28) },
-      { firstName: 'Ricardo', lastName: 'Peña', cedula: 'J-40912834-5', address: 'Zona Industrial Norte, Galpón 4', zone: 'Industrial Norte', phone: '0412-9013482', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-300), cutoffDate: fmt(25), status: 'activo', lastPaymentDate: fmt(-5) },
-      { firstName: 'Sofía', lastName: 'Navarro', cedula: 'V-21330841', address: 'Calle Arismendi, Edif. Capri Apto 2C', zone: 'Centro', phone: '0414-7745120', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-45), cutoffDate: fmt(-2), status: 'suspendido', lastPaymentDate: fmt(-32) },
+      { firstName: 'Alejandro', lastName: 'Rojas', cedula: 'V-18452310', address: 'Calle Bolívar, Edif. Delta Piso 2', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Tucupita', parish: 'San José', sector: 'Calle Bolívar', zone: 'Calle Bolívar', phone: '0414-2390145', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-180), cutoffDate: fmt(18), status: 'activo', lastPaymentDate: fmt(-12) },
+      { firstName: 'Valentina', lastName: 'Salazar', cedula: 'V-24819022', address: 'Urb. San Rafael, Calle 4 Casa 12', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'San Rafael', parish: 'Monseñor Argimiro García', sector: 'Urbanización San Rafael', zone: 'Urbanización San Rafael', phone: '0424-8821930', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-120), cutoffDate: fmt(3), status: 'por_vencer', lastPaymentDate: fmt(-27) },
+      { firstName: 'Luis', lastName: 'Herrera', cedula: 'V-15203891', address: 'Calle Pativilca, Local Comercial 8', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Tucupita', parish: 'San José', sector: 'Centro', zone: 'Centro', phone: '0412-5598123', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-240), cutoffDate: fmt(21), status: 'activo', lastPaymentDate: fmt(-9) },
+      { firstName: 'Gabriela', lastName: 'Méndez', cedula: 'V-20912405', address: 'Sector Paloma, Calle Principal Casa 19', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Paloma', parish: 'Leonardo Ruiz Pineda', sector: 'Paloma', zone: 'Paloma', phone: '0416-7412980', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-95), cutoffDate: fmt(-4), status: 'suspendido', lastPaymentDate: fmt(-34) },
+      { firstName: 'José', lastName: 'Castillo', cedula: 'V-13984220', address: 'Sierra Imataca, Calle Las Brisas Casa 7', state: 'Delta Amacuro', municipality: 'Casacoima', city: 'Sierra Imataca', parish: 'Imataca', sector: 'Las Brisas', zone: 'Las Brisas', phone: '0414-3918821', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-60), cutoffDate: fmt(14), status: 'activo', lastPaymentDate: fmt(-16) },
+      { firstName: 'Mariana', lastName: 'Paredes', cedula: 'V-27410985', address: 'Av. La Perimetral, Res. Orinoco Apto 3A', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Tucupita', parish: 'Mariscal Antonio José de Sucre', sector: 'La Perimetral', zone: 'La Perimetral', phone: '0424-6120933', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-145), cutoffDate: fmt(2), status: 'por_vencer', lastPaymentDate: fmt(-28) },
+      { firstName: 'Ricardo', lastName: 'Peña', cedula: 'J-40912834-5', address: 'Carretera Nacional vía El Triunfo, Galpón 4', state: 'Delta Amacuro', municipality: 'Casacoima', city: 'El Triunfo', parish: 'Manuel Piar', sector: 'El Triunfo', zone: 'El Triunfo', phone: '0412-9013482', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-300), cutoffDate: fmt(25), status: 'activo', lastPaymentDate: fmt(-5) },
+      { firstName: 'Sofía', lastName: 'Navarro', cedula: 'V-21330841', address: 'Sector El Muelle, Casa 14', state: 'Delta Amacuro', municipality: 'Pedernales', city: 'Pedernales', parish: 'Pedernales', sector: 'Sector El Muelle', zone: 'Sector El Muelle', phone: '0414-7745120', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-45), cutoffDate: fmt(-2), status: 'suspendido', lastPaymentDate: fmt(-32) },
     ];
 
     clientsSeed.forEach((c, idx) => {
@@ -1085,8 +1364,8 @@ export async function seedDemoDataset(uid: string, bcvRate: number): Promise<voi
         clientName: 'Andrés Morales',
         cedula: 'V-25901234',
         phone: '0414-6091822',
-        address: 'Urb. Monte Claro, Calle 2 Casa 8',
-        zone: 'Monte Claro',
+        address: 'Sector Carapal de Guara, Calle 2 Casa 8',
+        zone: 'Tucupita · José Vidal Marcano',
         planName: 'Fibra Familia 200 Mbps',
         planSpeedMbps: 200,
         scheduledDate: fmt(0),
@@ -1099,22 +1378,22 @@ export async function seedDemoDataset(uid: string, bcvRate: number): Promise<voi
         clientName: 'Elena Vargas',
         cedula: 'V-19002418',
         phone: '0424-3124908',
-        address: 'Av. Libertador, Res. Plaza Piso 6 Apto 62',
-        zone: 'Centro',
+        address: 'Calle 19 de Abril, Delfín Mendoza Casa 41',
+        zone: 'Tucupita · M. Antonio José de Sucre',
         planName: 'Fibra Pro 300 Mbps',
         planSpeedMbps: 300,
         scheduledDate: fmt(1),
         status: 'disponible',
         assignedTechId: '',
         assignedTechName: '',
-        notes: 'Coordinar ingreso con conserjería antes de las 10:00 AM.',
+        notes: 'Coordinar ingreso antes de las 10:00 AM.',
       },
       {
-        clientName: 'Panadería La Espiga C.A.',
+        clientName: 'Panadería La Espiga del Delta C.A.',
         cedula: 'J-41209381-2',
         phone: '0412-4481290',
-        address: 'Calle Miranda cruce con Sucre, Local 3',
-        zone: 'Centro',
+        address: 'Calle Bolívar cruce con Pativilca, Local 3',
+        zone: 'Tucupita · San José',
         planName: 'Fibra Pyme 500 Mbps',
         planSpeedMbps: 500,
         scheduledDate: fmt(1),
@@ -1127,8 +1406,8 @@ export async function seedDemoDataset(uid: string, bcvRate: number): Promise<voi
         clientName: 'Héctor Guzmán',
         cedula: 'V-17654321',
         phone: '0414-9981203',
-        address: 'Sector El Parque, Vereda 4 Casa 11',
-        zone: 'El Parque',
+        address: 'Piacoa Centro, Calle Principal Casa 11',
+        zone: 'Casacoima · Juan Bautista Arismendi',
         planName: 'Fibra Hogar 100 Mbps',
         planSpeedMbps: 100,
         scheduledDate: fmt(-2),
@@ -1225,5 +1504,48 @@ export async function seedDemoDataset(uid: string, bcvRate: number): Promise<voi
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'meta/demo_seed');
+  }
+}
+
+export async function clearAllOrDemoData(options: {
+  demoOnly: boolean;
+  keepPlans: boolean;
+}): Promise<{ removedCount: number }> {
+  if (demoModeActive) {
+    const res = clearDemoDatabase(options);
+    return { removedCount: res.removedCount };
+  }
+
+  const targetCollections = options.keepPlans
+    ? ['clients', 'payments', 'installations', 'incomes', 'expenses']
+    : ['clients', 'payments', 'installations', 'incomes', 'expenses', 'plans'];
+
+  const refsToDelete: ReturnType<typeof doc>[] = [];
+
+  try {
+    for (const colName of targetCollections) {
+      const snap = await getDocs(collection(db, colName));
+      snap.docs.forEach((d) => {
+        if (!options.demoOnly || isSeededRecordId(d.id)) {
+          refsToDelete.push(doc(db, colName, d.id));
+        }
+      });
+    }
+
+    // Clear demo seed sentinel so user can optionally re-seed later if needed
+    refsToDelete.push(doc(db, 'meta', 'demo_seed'));
+
+    const CHUNK_SIZE = 350;
+    for (let i = 0; i < refsToDelete.length; i += CHUNK_SIZE) {
+      const slice = refsToDelete.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      slice.forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+
+    // Exclude the sentinel doc from the user-facing deleted count
+    return { removedCount: Math.max(0, refsToDelete.length - 1) };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'cleanup');
   }
 }

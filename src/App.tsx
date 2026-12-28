@@ -23,6 +23,7 @@ import type {
   IncomeEntry,
   InstallationOrder,
   InternetPlan,
+  LiveRates,
   PaymentRecord,
   UserProfile,
 } from './types';
@@ -55,6 +56,10 @@ import { PaymentsBdvView } from './components/PaymentsBdvView';
 import { InstallationsView } from './components/InstallationsView';
 import { FinanceView } from './components/FinanceView';
 import { SettingsView } from './components/SettingsView';
+import { RatesBar } from './components/RatesBar';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { fetchLiveRates } from './lib/publicApis';
 
 const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'resumen', label: 'Resumen', icon: LayoutDashboard },
@@ -114,6 +119,8 @@ export default function App() {
 
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const [liveRates, setLiveRates] = useState<LiveRates | null>(null);
+  const [loadingRates, setLoadingRates] = useState(false);
   const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'err' } | null>(null);
 
   // Domain state
@@ -132,6 +139,22 @@ export default function App() {
       setToast((prev) => (prev?.msg === msg ? null : prev));
     }, 4200);
   }, []);
+
+  const loadLiveRates = useCallback(async (forceRefresh = false) => {
+    setLoadingRates(true);
+    try {
+      const next = await fetchLiveRates(forceRefresh);
+      setLiveRates(next);
+    } catch {
+      // Keep last known rates
+    } finally {
+      setLoadingRates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLiveRates(false);
+  }, [loadLiveRates]);
 
   useEffect(() => {
     const savedDemo = getSavedDemoSession();
@@ -185,11 +208,11 @@ export default function App() {
         const [s, p, c, pay, ord, inc, exp, usr] = await Promise.all([
           fetchSettings(),
           fetchPlans(false),
-          fetchClients(2000),
-          fetchPayments(300),
-          fetchInstallationsAdmin(250),
-          fetchIncomes(500),
-          fetchExpenses(500),
+          fetchClients(3000),
+          fetchPayments(2000),
+          fetchInstallationsAdmin(500),
+          fetchIncomes(2000),
+          fetchExpenses(1000),
           fetchAllUsersAdmin(),
         ]);
         setSettings(s);
@@ -293,6 +316,51 @@ export default function App() {
   }
 
   const isEffectiveTechView = userProfile.role === 'tecnico' || previewTechMode;
+  const effectiveSettings: CompanySettings =
+    liveRates && liveRates.bcv.value > 0
+      ? { ...settings, bcvRate: liveRates.bcv.value }
+      : settings;
+
+  const fmtRateShort = (v?: number) =>
+    v && Number.isFinite(v)
+      ? new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v)
+      : '—';
+
+  const MobileRatesStrip = (
+    <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
+        <span className="whitespace-nowrap">
+          <span className="text-slate-500">BCV </span>
+          <span className="font-mono font-semibold tabular-nums text-slate-900">
+            {fmtRateShort(liveRates?.bcv.value)}
+          </span>
+        </span>
+        <span className="text-slate-300">|</span>
+        <span className="whitespace-nowrap">
+          <span className="text-slate-500">Euro </span>
+          <span className="font-mono font-semibold tabular-nums text-slate-900">
+            {fmtRateShort(liveRates?.euro.value)}
+          </span>
+        </span>
+        <span className="text-slate-300">|</span>
+        <span className="whitespace-nowrap">
+          <span className="text-[#0B4F9C]">Binance </span>
+          <span className="font-mono font-semibold tabular-nums text-[#0B4F9C]">
+            {fmtRateShort(liveRates?.binance.value)}
+          </span>
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => void loadLiveRates(true)}
+        disabled={loadingRates}
+        aria-label="Actualizar tasas en vivo"
+        className="p-1 text-slate-400 hover:text-[#0B4F9C] shrink-0 cursor-pointer"
+      >
+        <RefreshCw className={`w-3.5 h-3.5 ${loadingRates ? 'animate-spin' : ''}`} />
+      </button>
+    </div>
+  );
 
   // ------------------------------------------------------------------
   // Dedicated, Non-Administrative Technician Portal Shell
@@ -300,6 +368,7 @@ export default function App() {
   if (isEffectiveTechView) {
     return (
       <div className="min-h-screen bg-[#F4F6F9] flex flex-col">
+        <OfflineIndicator />
         <header className="bg-white border-b border-slate-200 px-6 h-16 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-4 min-w-0">
             <BrandMark />
@@ -309,7 +378,15 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="hidden xl:flex">
+              <RatesBar
+                rates={liveRates}
+                loading={loadingRates}
+                onRefresh={() => void loadLiveRates(true)}
+              />
+            </div>
+            <PWAInstallButton variant="header" onNotify={notify} />
             <button
               type="button"
               onClick={() => {
@@ -342,6 +419,40 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        <div className="xl:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-3 overflow-x-auto">
+            <span className="whitespace-nowrap">
+              <span className="text-slate-500">BCV </span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {fmtRateShort(liveRates?.bcv.value)}
+              </span>
+            </span>
+            <span className="text-slate-300">|</span>
+            <span className="whitespace-nowrap">
+              <span className="text-slate-500">Euro </span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {fmtRateShort(liveRates?.euro.value)}
+              </span>
+            </span>
+            <span className="text-slate-300">|</span>
+            <span className="whitespace-nowrap">
+              <span className="text-[#0B4F9C]">Binance </span>
+              <span className="font-mono font-semibold tabular-nums text-[#0B4F9C]">
+                {fmtRateShort(liveRates?.binance.value)}
+              </span>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadLiveRates(true)}
+            disabled={loadingRates}
+            aria-label="Actualizar tasas en vivo"
+            className="p-1 text-slate-400 hover:text-[#0B4F9C] shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingRates ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
 
         <main className="flex-1 max-w-5xl w-full mx-auto px-5 py-8">
           <InstallationsView
@@ -488,6 +599,7 @@ export default function App() {
         </nav>
 
         <div className="p-3 border-t border-slate-100 space-y-2">
+          <PWAInstallButton variant="sidebar" onNotify={notify} />
           <button
             type="button"
             onClick={() => setPreviewTechMode(true)}
@@ -555,6 +667,7 @@ export default function App() {
               })}
             </nav>
             <div className="p-3 border-t border-slate-100 space-y-1">
+              <PWAInstallButton variant="sidebar" onNotify={notify} />
               <button
                 type="button"
                 onClick={() => {
@@ -581,6 +694,7 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
+        <OfflineIndicator />
         <header className="bg-white border-b border-slate-200 px-5 lg:px-8 h-16 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -601,10 +715,18 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-4 shrink-0">
+            <RatesBar
+              rates={liveRates}
+              loading={loadingRates}
+              onRefresh={() => void loadLiveRates(true)}
+            />
             <button
               type="button"
-              onClick={handleReload}
+              onClick={() => {
+                void handleReload();
+                void loadLiveRates(true);
+              }}
               disabled={loadingData}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
@@ -613,6 +735,8 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {MobileRatesStrip}
 
         <main className="flex-1 px-5 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
           {loadingData && clients.length === 0 && incomes.length === 0 && orders.length === 0 ? (
@@ -631,7 +755,7 @@ export default function App() {
               orders={orders}
               incomes={incomes}
               expenses={expenses}
-              settings={settings}
+              settings={effectiveSettings}
               onNavigate={setActiveTab}
               onOpenImport={() => {
                 setActiveTab('clientes');
@@ -643,7 +767,9 @@ export default function App() {
           ) : activeTab === 'clientes' ? (
             <ClientsView
               clients={clients}
+              payments={payments}
               plans={plans}
+              bcvRate={effectiveSettings.bcvRate}
               userUid={userProfile.uid}
               onReload={handleReload}
               showImportModal={showImportModal}
@@ -654,9 +780,13 @@ export default function App() {
             <PaymentsBdvView
               clients={clients}
               payments={payments}
-              settings={settings}
+              settings={effectiveSettings}
               userUid={userProfile.uid}
               onReload={handleReload}
+              onOpenImport={() => {
+                setActiveTab('clientes');
+                setShowImportModal(true);
+              }}
               onNotify={notify}
             />
           ) : activeTab === 'instalaciones' ? (
@@ -672,18 +802,27 @@ export default function App() {
             <FinanceView
               incomes={incomes}
               expenses={expenses}
-              settings={settings}
+              settings={effectiveSettings}
               userUid={userProfile.uid}
               onReload={handleReload}
               onNotify={notify}
             />
           ) : (
             <SettingsView
-              settings={settings}
+              settings={effectiveSettings}
               plans={plans}
               users={usersList}
+              clients={clients}
+              payments={payments}
+              orders={orders}
+              incomes={incomes}
+              expenses={expenses}
               currentUser={userProfile}
               onReload={handleReload}
+              onOpenImport={() => {
+                setActiveTab('clientes');
+                setShowImportModal(true);
+              }}
               onNotify={notify}
             />
           )}

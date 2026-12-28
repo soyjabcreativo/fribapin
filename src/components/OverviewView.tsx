@@ -23,6 +23,7 @@ import {
   formatBs,
   formatDateShort,
   formatUsd,
+  getCutoffCountdown,
 } from '../lib/format';
 
 interface OverviewViewProps {
@@ -109,7 +110,6 @@ export function OverviewView({
   const upcomingCutoffs = useMemo(
     () =>
       [...clients]
-        .filter((c) => c.status === 'por_vencer' || c.status === 'suspendido')
         .sort((a, b) => a.cutoffDate.localeCompare(b.cutoffDate))
         .slice(0, 6),
     [clients]
@@ -140,20 +140,20 @@ export function OverviewView({
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={onOpenImport}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              Importar Excel
-            </button>
-            <button
-              type="button"
               onClick={onSeedDemo}
               disabled={seeding}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               {seeding ? 'Cargando datos...' : 'Cargar datos de prueba'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#0B4F9C] hover:bg-[#083C77] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              Importar Excel / CSV
             </button>
           </div>
         </div>
@@ -356,8 +356,8 @@ export function OverviewView({
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Próximos cortes y suspendidos</h2>
-              <p className="text-xs text-slate-500">Clientes que requieren seguimiento de cobranza</p>
+              <h2 className="text-sm font-semibold text-slate-900">Próximas fechas de corte</h2>
+              <p className="text-xs text-slate-500">Ordenados por vencimiento más cercano</p>
             </div>
             <button
               type="button"
@@ -379,35 +379,55 @@ export function OverviewView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {upcomingCutoffs.length > 0 ? (
-                  upcomingCutoffs.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-6 py-3">
-                        <p className="font-medium text-slate-900">
-                          {c.firstName} {c.lastName}
-                        </p>
-                        <p className="text-xs text-slate-500 font-mono tabular-nums">{c.cedula}</p>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
-                        {formatDateShort(c.cutoffDate)}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-right text-slate-900">
-                        {formatUsd(c.monthlyFeeUsd)}
-                      </td>
-                      <td className="px-6 py-3 text-right text-xs font-medium whitespace-nowrap">
-                        <span
-                          className={
-                            c.status === 'suspendido' ? 'text-red-700' : 'text-amber-700'
-                          }
-                        >
-                          {CLIENT_STATUS_LABELS[c.status]}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
+                  upcomingCutoffs.map((c) => {
+                    const cd = getCutoffCountdown(c.cutoffDate);
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="px-6 py-3">
+                          <p className="font-medium text-slate-900">
+                            {c.firstName} {c.lastName}
+                          </p>
+                          <p className="text-xs text-slate-500 font-mono tabular-nums">{c.cedula}</p>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <p className="font-mono text-xs tabular-nums text-slate-900">
+                            {formatDateShort(c.cutoffDate)}
+                          </p>
+                          <p
+                            className={`text-[11px] tabular-nums mt-0.5 ${
+                              cd.tone === 'err'
+                                ? 'text-red-700 font-medium'
+                                : cd.tone === 'warn'
+                                ? 'text-amber-700 font-medium'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {cd.label}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs tabular-nums text-right text-slate-900">
+                          {formatUsd(c.monthlyFeeUsd)}
+                        </td>
+                        <td className="px-6 py-3 text-right text-xs font-medium whitespace-nowrap">
+                          <span
+                            className={
+                              c.status === 'suspendido'
+                                ? 'text-red-700'
+                                : c.status === 'por_vencer'
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }
+                          >
+                            {CLIENT_STATUS_LABELS[c.status]}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
                 ) : (
                   <tr>
                     <td colSpan={4} className="px-6 py-8 text-center text-xs text-slate-500">
-                      No hay clientes por vencer ni suspendidos.
+                      Aún no hay clientes registrados. Importa tu hoja Excel o CSV para ver sus fechas de corte.
                     </td>
                   </tr>
                 )}

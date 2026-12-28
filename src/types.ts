@@ -44,12 +44,35 @@ export interface InternetPlan {
   active: boolean;
 }
 
+export interface LiveRates {
+  bcv: { value: number; updatedAt: string; source: string };
+  euro: { value: number; updatedAt: string; source: string };
+  binance: { value: number; updatedAt: string; source: string; samples?: number };
+  paralelo: { value: number; updatedAt: string; source: string };
+  fetchedAt: string;
+}
+
+export interface GeoMunicipality {
+  municipio: string;
+  capital: string;
+  ciudades: string[];
+  parroquias: {
+    nombre: string;
+    sectores: string[];
+  }[];
+}
+
 export interface ClientRecord {
   id: string;
   firstName: string;
   lastName: string;
   cedula: string;
   address: string;
+  state?: string;
+  municipality?: string;
+  city?: string;
+  parish?: string;
+  sector?: string;
   zone?: string;
   phone: string;
   email?: string;

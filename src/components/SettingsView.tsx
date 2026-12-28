@@ -1,19 +1,37 @@
-import { useState } from 'react';
-import { Plus, Save } from 'lucide-react';
-import type { CompanySettings, InternetPlan, UserProfile } from '../types';
+import { useMemo, useState } from 'react';
+import { Plus, Save, Smartphone, Trash2, Upload, X } from 'lucide-react';
+import type {
+  ClientRecord,
+  CompanySettings,
+  ExpenseEntry,
+  IncomeEntry,
+  InstallationOrder,
+  InternetPlan,
+  PaymentRecord,
+  UserProfile,
+} from '../types';
 import { formatUsd } from '../lib/format';
 import {
+  clearAllOrDemoData,
   savePlan,
   saveSettings,
   updateUserRoleAdmin,
 } from '../lib/dataService';
+import { isSeededRecordId } from '../lib/demoStore';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: CompanySettings;
   plans: InternetPlan[];
   users: UserProfile[];
+  clients: ClientRecord[];
+  payments: PaymentRecord[];
+  orders: InstallationOrder[];
+  incomes: IncomeEntry[];
+  expenses: ExpenseEntry[];
   currentUser: UserProfile;
   onReload: () => Promise<void>;
+  onOpenImport: () => void;
   onNotify: (msg: string, tone?: 'ok' | 'err') => void;
 }
 
@@ -21,8 +39,14 @@ export function SettingsView({
   settings,
   plans,
   users,
+  clients,
+  payments,
+  orders,
+  incomes,
+  expenses,
   currentUser,
   onReload,
+  onOpenImport,
   onNotify,
 }: SettingsViewProps) {
   const [form, setForm] = useState<CompanySettings>(settings);
@@ -35,6 +59,24 @@ export function SettingsView({
     description: '',
   });
   const [addingPlan, setAddingPlan] = useState(false);
+
+  const [keepPlans, setKeepPlans] = useState(true);
+  const [cleanupMode, setCleanupMode] = useState<'demoOnly' | 'all' | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+
+  const dataCounts = useMemo(() => {
+    const allItems = [...clients, ...payments, ...orders, ...incomes, ...expenses];
+    const demoItems = allItems.filter((item) => isSeededRecordId(item.id)).length;
+    const demoPlans = plans.filter((p) => isSeededRecordId(p.id)).length;
+    return {
+      totalRecords: allItems.length,
+      totalDemo: demoItems + (keepPlans ? 0 : demoPlans),
+      totalClients: clients.length,
+      demoClients: clients.filter((c) => isSeededRecordId(c.id)).length,
+      realClients: clients.filter((c) => !isSeededRecordId(c.id)).length,
+      hasAnyDemo: demoItems > 0 || demoPlans > 0,
+    };
+  }, [clients, payments, orders, incomes, expenses, plans, keepPlans]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,8 +125,123 @@ export function SettingsView({
     }
   };
 
+  const handleConfirmCleanup = async () => {
+    if (!cleanupMode) return;
+    setCleaning(true);
+    try {
+      const res = await clearAllOrDemoData({
+        demoOnly: cleanupMode === 'demoOnly',
+        keepPlans,
+      });
+      setCleanupMode(null);
+      await onReload();
+      onNotify(
+        cleanupMode === 'demoOnly'
+          ? `Se eliminaron ${res.removedCount} registros de demostración.`
+          : `Se vaciaron ${res.removedCount} registros. Ya puedes subir tus clientes reales.`
+      );
+    } catch {
+      onNotify('No se pudieron eliminar los datos seleccionados.', 'err');
+    } finally {
+      setCleaning(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-4xl">
+      {/* PWA Install Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <Smartphone className="w-5 h-5 text-[#0B4F9C] shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <h2 className="text-base font-semibold text-slate-900">Aplicación instalable (PWA)</h2>
+            <p className="text-xs text-slate-500 max-w-xl">
+              Instala Fibrapin en Android, iPhone o escritorio para abrirla como aplicación directa y
+              consultar tus clientes incluso cuando falle la conexión.
+            </p>
+          </div>
+        </div>
+        <div className="shrink-0">
+          <PWAInstallButton variant="card" onNotify={onNotify} />
+        </div>
+      </div>
+
+      {/* Data Cleanup & Go-Live Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Limpieza de datos y puesta en marcha
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Elimina el contenido de ejemplo para cargar tu padrón real de clientes y controlar sus
+              fechas de corte.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenImport}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0B4F9C] bg-white border border-[#0B4F9C]/30 hover:bg-[#0B4F9C]/5 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Importar clientes reales
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+            <p className="text-slate-500">Clientes de ejemplo (demo)</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {dataCounts.demoClients}
+            </p>
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+            <p className="text-slate-500">Clientes reales registrados</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+              {dataCounts.realClients}
+            </p>
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+            <p className="text-slate-500">Registros totales (clientes/pagos/órdenes/finanzas)</p>
+            <p className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {dataCounts.totalRecords}
+            </p>
+          </div>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={keepPlans}
+            onChange={(e) => setKeepPlans(e.target.checked)}
+            className="rounded border-slate-300 text-[#0B4F9C] focus:ring-[#0B4F9C]"
+          />
+          Conservar los planes de internet ({plans.length}) para usarlos al importar clientes reales
+        </label>
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100">
+          <button
+            type="button"
+            disabled={!dataCounts.hasAnyDemo}
+            onClick={() => setCleanupMode('demoOnly')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Eliminar solo datos demo
+          </button>
+
+          <button
+            type="button"
+            disabled={dataCounts.totalRecords === 0 && (keepPlans || plans.length === 0)}
+            onClick={() => setCleanupMode('all')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Vaciar todos los datos
+          </button>
+        </div>
+      </div>
+
       {/* Company & BDV Demo Settings */}
       <form
         onSubmit={handleSaveSettings}
@@ -314,6 +471,71 @@ export function SettingsView({
           </table>
         </div>
       </div>
+
+      {/* Confirmation Modal */}
+      {cleanupMode && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-base font-semibold text-slate-900">
+                {cleanupMode === 'demoOnly'
+                  ? '¿Eliminar solo el contenido demo?'
+                  : '¿Vaciar todos los datos?'}
+              </h3>
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => setCleanupMode(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {cleanupMode === 'demoOnly' ? (
+                <>
+                  Se eliminarán los registros precargados de demostración ({dataCounts.totalDemo}{' '}
+                  elementos) y se <strong>conservarán</strong> todos los clientes y pagos reales que
+                  hayas agregado o importado.
+                </>
+              ) : (
+                <>
+                  Esta acción eliminará permanentemente todos los clientes, pagos, órdenes de
+                  instalación, ingresos y egresos ({dataCounts.totalRecords} registros)
+                  {keepPlans ? ', conservando tus planes de internet.' : ', incluyendo los planes.'}
+                </>
+              )}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => setCleanupMode(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => void handleConfirmCleanup()}
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer ${
+                  cleanupMode === 'demoOnly'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {cleaning
+                  ? 'Eliminando...'
+                  : cleanupMode === 'demoOnly'
+                  ? 'Sí, eliminar demo'
+                  : 'Sí, vaciar todo'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

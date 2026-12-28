@@ -110,7 +110,8 @@ service cloud.firestore {
           'status', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'firstName', 'lastName', 'cedula', 'address', 'zone', 'phone', 'email',
+          'firstName', 'lastName', 'cedula', 'address', 'state', 'municipality',
+          'city', 'parish', 'sector', 'zone', 'phone', 'email',
           'planName', 'planSpeedMbps', 'monthlyFeeUsd', 'installationDate',
           'cutoffDate', 'status', 'lastPaymentDate', 'createdBy', 'createdAt', 'updatedAt'
         ])
@@ -118,6 +119,11 @@ service cloud.firestore {
         && isStr(data.lastName, 1, 80)
         && isStr(data.cedula, 4, 24)
         && isStr(data.address, 2, 240)
+        && isOptStr(data, 'state', 80)
+        && isOptStr(data, 'municipality', 80)
+        && isOptStr(data, 'city', 80)
+        && isOptStr(data, 'parish', 100)
+        && isOptStr(data, 'sector', 100)
         && isOptStr(data, 'zone', 100)
         && isStr(data.phone, 5, 32)
         && isOptStr(data, 'email', 140)
@@ -343,7 +349,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'firstName', 'lastName', 'cedula', 'address', 'zone', 'phone', 'email',
+          'firstName', 'lastName', 'cedula', 'address', 'state', 'municipality',
+          'city', 'parish', 'sector', 'zone', 'phone', 'email',
           'planName', 'planSpeedMbps', 'monthlyFeeUsd', 'installationDate',
           'cutoffDate', 'status', 'lastPaymentDate', 'updatedAt'
         ]);

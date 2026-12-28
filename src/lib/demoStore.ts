@@ -10,7 +10,7 @@ import type {
 } from '../types';
 import { addOneMonth, currentMonthLabel, todayIso } from './format';
 
-const DATA_KEY = 'fibrapin_demo_data_v1';
+const DATA_KEY = 'fibrapin_demo_data_v2';
 const SESSION_KEY = 'fibrapin_demo_session_v1';
 
 export interface DemoDatabase {
@@ -42,7 +42,7 @@ export const DEMO_USERS: Record<string, { password: string; profile: UserProfile
       displayName: 'Técnico Demo',
       email: 'demotec@fibrapin.demo',
       role: 'tecnico',
-      zone: 'Cuadrilla Norte',
+      zone: 'Tucupita · Delta Amacuro',
     },
   },
 };
@@ -92,7 +92,7 @@ function buildInitialDemoData(): DemoDatabase {
     const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, day);
     return d.toISOString().slice(0, 10);
   };
-  const bcvRate = 54.5;
+  const bcvRate = 949.22;
 
   const plans: InternetPlan[] = [
     { id: 'demo_plan_1', name: 'Fibra Hogar 100 Mbps', speedMbps: 100, monthlyFeeUsd: 20, description: 'Navegación, streaming HD y teletrabajo.', active: true },
@@ -102,14 +102,14 @@ function buildInitialDemoData(): DemoDatabase {
   ];
 
   const clients: ClientRecord[] = [
-    { id: 'demo_cli_1', firstName: 'Alejandro', lastName: 'Rojas', cedula: 'V-18452310', address: 'Av. Principal Los Ruices, Qta. Miraflores', zone: 'Los Ruices', phone: '0414-2390145', email: 'alejandro.rojas@correo.com', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-180), cutoffDate: fmt(18), status: 'activo', lastPaymentDate: fmt(-12), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_2', firstName: 'Valentina', lastName: 'Salazar', cedula: 'V-24819022', address: 'Urb. El Bosque, Res. Alamo Piso 3', zone: 'El Bosque', phone: '0424-8821930', email: '', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-120), cutoffDate: fmt(3), status: 'por_vencer', lastPaymentDate: fmt(-27), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_3', firstName: 'Luis', lastName: 'Herrera', cedula: 'V-15203891', address: 'Calle Comercio Local 12, Casco Central', zone: 'Centro', phone: '0412-5598123', email: 'lherrera@correo.com', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-240), cutoffDate: fmt(21), status: 'activo', lastPaymentDate: fmt(-9), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_4', firstName: 'Gabriela', lastName: 'Méndez', cedula: 'V-20912405', address: 'Sector La Floresta, Calle 5 Casa 19', zone: 'La Floresta', phone: '0416-7412980', email: '', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-95), cutoffDate: fmt(-4), status: 'suspendido', lastPaymentDate: fmt(-34), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_5', firstName: 'José', lastName: 'Castillo', cedula: 'V-13984220', address: 'Urb. San José, Manzana D Casa 7', zone: 'San José', phone: '0414-3918821', email: '', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-60), cutoffDate: fmt(14), status: 'activo', lastPaymentDate: fmt(-16), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_6', firstName: 'Mariana', lastName: 'Paredes', cedula: 'V-27410985', address: 'Av. Las Américas, Torre Sur Apto 9A', zone: 'Las Américas', phone: '0424-6120933', email: '', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-145), cutoffDate: fmt(2), status: 'por_vencer', lastPaymentDate: fmt(-28), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_7', firstName: 'Ricardo', lastName: 'Peña', cedula: 'J-40912834-5', address: 'Zona Industrial Norte, Galpón 4', zone: 'Industrial Norte', phone: '0412-9013482', email: 'admin@ricardopena.com', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-300), cutoffDate: fmt(25), status: 'activo', lastPaymentDate: fmt(-5), createdBy: 'demo_admin_uid' },
-    { id: 'demo_cli_8', firstName: 'Sofía', lastName: 'Navarro', cedula: 'V-21330841', address: 'Calle Arismendi, Edif. Capri Apto 2C', zone: 'Centro', phone: '0414-7745120', email: '', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-45), cutoffDate: fmt(-2), status: 'suspendido', lastPaymentDate: fmt(-32), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_1', firstName: 'Alejandro', lastName: 'Rojas', cedula: 'V-18452310', address: 'Calle Bolívar, Edif. Delta Piso 2', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Tucupita', parish: 'San José', sector: 'Calle Bolívar', zone: 'Calle Bolívar', phone: '0414-2390145', email: 'alejandro.rojas@correo.com', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-180), cutoffDate: fmt(18), status: 'activo', lastPaymentDate: fmt(-12), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_2', firstName: 'Valentina', lastName: 'Salazar', cedula: 'V-24819022', address: 'Urb. San Rafael, Calle 4 Casa 12', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'San Rafael', parish: 'Monseñor Argimiro García', sector: 'Urbanización San Rafael', zone: 'Urbanización San Rafael', phone: '0424-8821930', email: '', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-120), cutoffDate: fmt(3), status: 'por_vencer', lastPaymentDate: fmt(-27), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_3', firstName: 'Luis', lastName: 'Herrera', cedula: 'V-15203891', address: 'Calle Pativilca, Local Comercial 8', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Tucupita', parish: 'San José', sector: 'Centro', zone: 'Centro', phone: '0412-5598123', email: 'lherrera@correo.com', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-240), cutoffDate: fmt(21), status: 'activo', lastPaymentDate: fmt(-9), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_4', firstName: 'Gabriela', lastName: 'Méndez', cedula: 'V-20912405', address: 'Sector Paloma, Calle Principal Casa 19', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Paloma', parish: 'Leonardo Ruiz Pineda', sector: 'Paloma', zone: 'Paloma', phone: '0416-7412980', email: '', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-95), cutoffDate: fmt(-4), status: 'suspendido', lastPaymentDate: fmt(-34), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_5', firstName: 'José', lastName: 'Castillo', cedula: 'V-13984220', address: 'Sierra Imataca, Calle Las Brisas Casa 7', state: 'Delta Amacuro', municipality: 'Casacoima', city: 'Sierra Imataca', parish: 'Imataca', sector: 'Las Brisas', zone: 'Las Brisas', phone: '0414-3918821', email: '', planName: 'Fibra Familia 200 Mbps', planSpeedMbps: 200, monthlyFeeUsd: 25, installationDate: fmt(-60), cutoffDate: fmt(14), status: 'activo', lastPaymentDate: fmt(-16), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_6', firstName: 'Mariana', lastName: 'Paredes', cedula: 'V-27410985', address: 'Av. La Perimetral, Res. Orinoco Apto 3A', state: 'Delta Amacuro', municipality: 'Tucupita', city: 'Tucupita', parish: 'Mariscal Antonio José de Sucre', sector: 'La Perimetral', zone: 'La Perimetral', phone: '0424-6120933', email: '', planName: 'Fibra Pro 300 Mbps', planSpeedMbps: 300, monthlyFeeUsd: 35, installationDate: fmt(-145), cutoffDate: fmt(2), status: 'por_vencer', lastPaymentDate: fmt(-28), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_7', firstName: 'Ricardo', lastName: 'Peña', cedula: 'J-40912834-5', address: 'Carretera Nacional vía El Triunfo, Galpón 4', state: 'Delta Amacuro', municipality: 'Casacoima', city: 'El Triunfo', parish: 'Manuel Piar', sector: 'El Triunfo', zone: 'El Triunfo', phone: '0412-9013482', email: 'admin@ricardopena.com', planName: 'Fibra Pyme 500 Mbps', planSpeedMbps: 500, monthlyFeeUsd: 55, installationDate: fmt(-300), cutoffDate: fmt(25), status: 'activo', lastPaymentDate: fmt(-5), createdBy: 'demo_admin_uid' },
+    { id: 'demo_cli_8', firstName: 'Sofía', lastName: 'Navarro', cedula: 'V-21330841', address: 'Sector El Muelle, Casa 14', state: 'Delta Amacuro', municipality: 'Pedernales', city: 'Pedernales', parish: 'Pedernales', sector: 'Sector El Muelle', zone: 'Sector El Muelle', phone: '0414-7745120', email: '', planName: 'Fibra Hogar 100 Mbps', planSpeedMbps: 100, monthlyFeeUsd: 20, installationDate: fmt(-45), cutoffDate: fmt(-2), status: 'suspendido', lastPaymentDate: fmt(-32), createdBy: 'demo_admin_uid' },
   ];
 
   const orders: InstallationOrder[] = [
@@ -118,8 +118,8 @@ function buildInitialDemoData(): DemoDatabase {
       clientName: 'Andrés Morales',
       cedula: 'V-25901234',
       phone: '0414-6091822',
-      address: 'Urb. Monte Claro, Calle 2 Casa 8',
-      zone: 'Monte Claro',
+      address: 'Sector Carapal de Guara, Calle 2 Casa 8',
+      zone: 'Tucupita · José Vidal Marcano',
       planName: 'Fibra Familia 200 Mbps',
       planSpeedMbps: 200,
       scheduledDate: fmt(0),
@@ -134,24 +134,24 @@ function buildInitialDemoData(): DemoDatabase {
       clientName: 'Elena Vargas',
       cedula: 'V-19002418',
       phone: '0424-3124908',
-      address: 'Av. Libertador, Res. Plaza Piso 6 Apto 62',
-      zone: 'Centro',
+      address: 'Calle 19 de Abril, Delfín Mendoza Casa 41',
+      zone: 'Tucupita · M. Antonio José de Sucre',
       planName: 'Fibra Pro 300 Mbps',
       planSpeedMbps: 300,
       scheduledDate: fmt(1),
       status: 'disponible',
       assignedTechId: '',
       assignedTechName: '',
-      notes: 'Coordinar ingreso con conserjería antes de las 10:00 AM.',
+      notes: 'Coordinar ingreso antes de las 10:00 AM.',
       createdBy: 'demo_admin_uid',
     },
     {
       id: 'demo_ord_3',
-      clientName: 'Panadería La Espiga C.A.',
+      clientName: 'Panadería La Espiga del Delta C.A.',
       cedula: 'J-41209381-2',
       phone: '0412-4481290',
-      address: 'Calle Miranda cruce con Sucre, Local 3',
-      zone: 'Centro',
+      address: 'Calle Bolívar cruce con Pativilca, Local 3',
+      zone: 'Tucupita · San José',
       planName: 'Fibra Pyme 500 Mbps',
       planSpeedMbps: 500,
       scheduledDate: fmt(1),
@@ -166,8 +166,8 @@ function buildInitialDemoData(): DemoDatabase {
       clientName: 'Héctor Guzmán',
       cedula: 'V-17654321',
       phone: '0414-9981203',
-      address: 'Sector El Parque, Vereda 4 Casa 11',
-      zone: 'El Parque',
+      address: 'Piacoa Centro, Calle Principal Casa 11',
+      zone: 'Casacoima · Juan Bautista Arismendi',
       planName: 'Fibra Hogar 100 Mbps',
       planSpeedMbps: 100,
       scheduledDate: fmt(-2),
@@ -228,6 +228,23 @@ function buildInitialDemoData(): DemoDatabase {
 }
 
 let memoryCache: DemoDatabase | null = null;
+let uidSeq = 0;
+
+function ensureUniqueIds<T extends { id: string }>(items: T[], prefix: string): { items: T[]; changed: boolean } {
+  const seen = new Set<string>();
+  let changed = false;
+  const fixed = items.map((item) => {
+    if (!item.id || seen.has(item.id)) {
+      changed = true;
+      const newId = demoUid(prefix);
+      seen.add(newId);
+      return { ...item, id: newId };
+    }
+    seen.add(item.id);
+    return item;
+  });
+  return { items: fixed, changed };
+}
 
 export function loadDemoDb(): DemoDatabase {
   if (memoryCache) return memoryCache;
@@ -236,8 +253,27 @@ export function loadDemoDb(): DemoDatabase {
     if (raw) {
       const parsed = JSON.parse(raw) as DemoDatabase;
       if (parsed && Array.isArray(parsed.clients) && Array.isArray(parsed.orders)) {
-        memoryCache = parsed;
-        return parsed;
+        const cli = ensureUniqueIds(parsed.clients, 'demo_cli');
+        const pay = ensureUniqueIds(Array.isArray(parsed.payments) ? parsed.payments : [], 'demo_pay');
+        const ord = ensureUniqueIds(parsed.orders, 'demo_ord');
+        const inc = ensureUniqueIds(Array.isArray(parsed.incomes) ? parsed.incomes : [], 'demo_inc');
+        const exp = ensureUniqueIds(Array.isArray(parsed.expenses) ? parsed.expenses : [], 'demo_exp');
+        const pln = ensureUniqueIds(Array.isArray(parsed.plans) ? parsed.plans : [], 'demo_plan');
+        const repaired: DemoDatabase = {
+          ...parsed,
+          clients: cli.items,
+          payments: pay.items,
+          orders: ord.items,
+          incomes: inc.items,
+          expenses: exp.items,
+          plans: pln.items,
+        };
+        if (cli.changed || pay.changed || ord.changed || inc.changed || exp.changed || pln.changed) {
+          saveDemoDb(repaired);
+        } else {
+          memoryCache = repaired;
+        }
+        return repaired;
       }
     }
   } catch {
@@ -263,8 +299,56 @@ export function resetDemoDb(): DemoDatabase {
   return fresh;
 }
 
+const FIRESTORE_SEED_RE = /^(client|order|payment|income|expense|plan)_seed_\d+$/;
+const DEMO_SEED_RE = /^demo_(cli|ord|pay|inc|exp|plan)_\d{1,2}$/;
+
+export function isSeededRecordId(id: string): boolean {
+  return FIRESTORE_SEED_RE.test(id) || DEMO_SEED_RE.test(id);
+}
+
+export function clearDemoDatabase(options: { demoOnly: boolean; keepPlans: boolean }): {
+  removedCount: number;
+  db: DemoDatabase;
+} {
+  const current = loadDemoDb();
+  const filterOut = <T extends { id: string }>(arr: T[]) =>
+    options.demoOnly ? arr.filter((item) => !isSeededRecordId(item.id)) : [];
+
+  const nextClients = filterOut(current.clients);
+  const nextPayments = filterOut(current.payments);
+  const nextOrders = filterOut(current.orders);
+  const nextIncomes = filterOut(current.incomes);
+  const nextExpenses = filterOut(current.expenses);
+  const nextPlans = options.keepPlans ? [...current.plans] : filterOut(current.plans);
+
+  const removedCount =
+    (current.clients.length - nextClients.length) +
+    (current.payments.length - nextPayments.length) +
+    (current.orders.length - nextOrders.length) +
+    (current.incomes.length - nextIncomes.length) +
+    (current.expenses.length - nextExpenses.length) +
+    (current.plans.length - nextPlans.length);
+
+  const nextDb: DemoDatabase = {
+    ...current,
+    clients: nextClients,
+    payments: nextPayments,
+    orders: nextOrders,
+    incomes: nextIncomes,
+    expenses: nextExpenses,
+    plans: nextPlans,
+  };
+  saveDemoDb(nextDb);
+  return { removedCount, db: nextDb };
+}
+
 export function demoUid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.floor(100 + Math.random() * 899)}`;
+  uidSeq += 1;
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.floor(100000 + Math.random() * 899999).toString(36);
+  return `${prefix}_${Date.now()}_${uidSeq}_${rand}`;
 }
 
 export function extendClientCutoffDemo(client: ClientRecord, paymentDate: string): string {

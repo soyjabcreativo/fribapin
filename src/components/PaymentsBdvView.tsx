@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  Upload,
 } from 'lucide-react';
 import type { ClientRecord, CompanySettings, PaymentMethod, PaymentRecord } from '../types';
 import {
@@ -34,6 +35,7 @@ interface PaymentsBdvViewProps {
   settings: CompanySettings;
   userUid: string;
   onReload: () => Promise<void>;
+  onOpenImport?: () => void;
   onNotify: (msg: string, tone?: 'ok' | 'err') => void;
 }
 
@@ -43,6 +45,7 @@ export function PaymentsBdvView({
   settings,
   userUid,
   onReload,
+  onOpenImport,
   onNotify,
 }: PaymentsBdvViewProps) {
   const [selectedClientId, setSelectedClientId] = useState(clients[0]?.id || '');
@@ -469,6 +472,16 @@ export function PaymentsBdvView({
               <option value="pendiente">Pendientes</option>
               <option value="rechazado">Rechazados</option>
             </select>
+            {onOpenImport && (
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0B4F9C] bg-white border border-[#0B4F9C]/30 hover:bg-[#0B4F9C]/5 rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Importar CSV
+              </button>
+            )}
             <button
               type="button"
               onClick={() => exportPaymentsToExcel(filteredPayments, 'xls')}
